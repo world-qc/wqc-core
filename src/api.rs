@@ -248,17 +248,17 @@ fn validate_task(
 /// gave amplitude 0 instead of 1). After a RESET there is no single state to
 /// take an amplitude of, so these are refused.
 fn reject_reset_and_if(circuit: &[crate::engine::Gate], mode: &str) -> Result<(), String> {
-    match circuit.iter().position(|g| {
-        matches!(
-            g,
-            crate::engine::Gate::RESET(_) | crate::engine::Gate::IF(_)
-        )
-    }) {
-        Some(i) => Err(format!(
-            "{mode} takes a unitary circuit; gate {i} is RESET or IF"
-        )),
-        None => Ok(()),
+    for (i, gate) in circuit.iter().enumerate() {
+        let name = match gate {
+            crate::engine::Gate::RESET(_) => "RESET",
+            crate::engine::Gate::IF(_) => "IF",
+            _ => continue,
+        };
+        return Err(format!(
+            "{mode} takes a unitary circuit; gate {i} is {name}"
+        ));
     }
+    Ok(())
 }
 
 fn validate_sample_task(
@@ -877,7 +877,8 @@ mod tests {
                 .expect("task");
                 let (status, msg) = super::compute(task).expect_err("refused");
                 assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{mode}");
-                assert!(msg.contains("unitary"), "{mode}: {msg}");
+                let name = gate["type"].as_str().expect("type");
+                assert!(msg.contains(&format!("gate 1 is {name}")), "{mode}: {msg}");
             }
         }
     }
