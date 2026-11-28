@@ -232,12 +232,32 @@ fn validate_task(
                     "circuit contains MEASURE gates but output_mode is not sample_counts".into(),
                 );
             }
-            Ok(())
+            reject_reset_and_if(&task.circuit, "statevector_scalar")
         }
         OutputMode::SampleCounts => validate_sample_task(task, measures),
         OutputMode::Expectation => {
-            validate_expectation_task(task.qubit_count, measures, &task.observables)
+            validate_expectation_task(task.qubit_count, measures, &task.observables)?;
+            reject_reset_and_if(&task.circuit, "expectation")
         }
+    }
+}
+
+/// statevector_scalar and expectation are values of a unitary circuit. The
+/// engine computes them from the unitary gates alone, so a RESET or IF would
+/// be dropped and the result would belong to another circuit (X then RESET
+/// gave amplitude 0 instead of 1). After a RESET there is no single state to
+/// take an amplitude of, so these are refused.
+fn reject_reset_and_if(circuit: &[crate::engine::Gate], mode: &str) -> Result<(), String> {
+    match circuit.iter().position(|g| {
+        matches!(
+            g,
+            crate::engine::Gate::RESET(_) | crate::engine::Gate::IF(_)
+        )
+    }) {
+        Some(i) => Err(format!(
+            "{mode} takes a unitary circuit; gate {i} is RESET or IF"
+        )),
+        None => Ok(()),
     }
 }
 
@@ -836,6 +856,31 @@ mod tests {
         assert!(msg.contains("sv_leaf_rows"), "{msg}");
     }
     use crate::engine::{Gate, MeasureParams};
+
+    /// statevector_scalar and expectation refuse RESET and IF instead of
+    /// dropping them.
+    #[test]
+    fn unitary_modes_refuse_reset_and_if() {
+        let x = serde_json::json!({"type": "X", "params": 0});
+        let non_unitary = [
+            serde_json::json!({"type": "RESET", "params": 0}),
+            serde_json::json!({"type": "IF", "params": {"cbit": 0, "value": 0, "gate": x}}),
+        ];
+        let obs = serde_json::json!([{"id": "z", "terms": [{"label": "Z", "coeff": {"real": 1.0, "imag": 0.0}}]}]);
+        for mode in ["statevector_scalar", "expectation"] {
+            for gate in &non_unitary {
+                let task: super::ComputeTask = serde_json::from_value(serde_json::json!({
+                    "task_id": "u", "circuit_id": "c", "qubit_count": 1, "original_qubit_count": 1,
+                    "slice_id": "0", "slice_assignments": [], "output_mode": mode,
+                    "observables": obs, "circuit": [x, gate],
+                }))
+                .expect("task");
+                let (status, msg) = super::compute(task).expect_err("refused");
+                assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{mode}");
+                assert!(msg.contains("unitary"), "{mode}: {msg}");
+            }
+        }
+    }
 
     #[test]
     fn committed_measurement_spec_hash_stays_logical_when_site_order_moves_measures() {
