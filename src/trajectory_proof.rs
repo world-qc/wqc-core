@@ -176,6 +176,58 @@ mod tests {
         decode_and_verify_trajectory_tail(payload, marker).expect("verify");
     }
 
+    /// A RESET before a random measurement keeps the trajectory proof valid:
+    /// the verifier replays the shot's RNG once per MEASURE, so RESET must
+    /// not draw from that stream.
+    #[test]
+    fn reset_before_a_random_measurement_keeps_the_binding() {
+        use wqc_stark_engine::air::shot_sampling::evaluate_trajectory_shot_sampling_constraints;
+        use wqc_stark_engine::air::trajectory::evaluate_trajectory_marginal_constraints;
+
+        let m = |qubit, cbit| Gate::MEASURE(MeasureParams { qubit, cbit });
+        let circuits: [(&str, usize, Vec<Gate>); 3] = [
+            (
+                "X RESET H M",
+                1,
+                vec![Gate::X(0), Gate::RESET(0), Gate::H(0), m(0, 0)],
+            ),
+            (
+                "H(1) RESET(0) M(1)",
+                2,
+                vec![Gate::H(1), Gate::H(0), Gate::RESET(0), m(1, 0)],
+            ),
+            (
+                "H M RESET H M",
+                1,
+                vec![Gate::H(0), m(0, 0), Gate::RESET(0), Gate::H(0), m(0, 1)],
+            ),
+        ];
+        for (label, n, gates) in circuits {
+            let cbits = gates
+                .iter()
+                .filter(|g| matches!(g, Gate::MEASURE(_)))
+                .count();
+            let (sample, trace) =
+                sample_mid_circuit_measurements_with_trace(&gates, n, cbits, 64, 11, None)
+                    .expect("trace");
+            assert!(sample.counts.len() > 1, "{label}: outcomes must be random");
+            let segment = build_trajectory_segment(&trace, n as u32, 11, 64, "spec".into());
+            assert!(
+                evaluate_trajectory_marginal_constraints(&segment),
+                "{label}"
+            );
+            assert!(
+                evaluate_trajectory_shot_sampling_constraints(&segment),
+                "{label}"
+            );
+            let proof = append_trajectory_tail(Vec::new(), &segment);
+            let (_, tail) = wqc_stark_engine::split_trajectory_tail(&proof).expect("split");
+            let (payload, marker) = tail.expect("tail");
+            decode_and_verify_trajectory_tail(payload, marker)
+                .unwrap_or_else(|| panic!("{label}: tail does not verify"));
+        }
+    }
+
     #[test]
     fn trajectory_digest_matches_stark_engine_json() {
         let gates = vec![
