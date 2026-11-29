@@ -739,44 +739,47 @@ impl MpsState {
         vec
     }
 
+    /// The dense state, qubit q as bit q of the index. Contracts one site at a
+    /// time, like [`Self::contract_to_statevector`]: the work is about
+    /// 2^n·χ² per site, not one path per bond index, which grew as the product
+    /// of the bonds. A left bond wider than 1 is read at index 0 and a right
+    /// bond wider than 1 is summed, as the path-by-path version did.
     pub fn to_dense_state(&self) -> Array1<Complex64> {
-        let dim = 1usize << self.qubit_count;
-        let mut state = Array1::zeros(dim);
-        self.fill_dense_recursive(0, 0, 0, Complex64::ONE, &mut state);
-        state
-    }
-
-    fn fill_dense_recursive(
-        &self,
-        site_idx: usize,
-        bond_in: usize,
-        basis_prefix: usize,
-        coeff: Complex64,
-        state: &mut Array1<Complex64>,
-    ) {
-        if site_idx == self.qubit_count {
-            state[basis_prefix] += coeff;
-            return;
-        }
-        let site = &self.sites[site_idx];
-        if bond_in >= site.dim().0 {
-            return;
-        }
-        for s in 0..2 {
-            for b in 0..site.dim().2 {
-                let amp = site[[bond_in, s, b]];
-                if amp.norm_sqr() < 1e-30 {
-                    continue;
+        let Some(first) = self.sites.first() else {
+            return Array1::from(vec![Complex64::ONE]);
+        };
+        // state[a * prefix + basis]: the amplitude of `basis` on the sites so
+        // far, with right bond index a.
+        let mut state = vec![Complex64::new(0.0, 0.0); first.dim().0];
+        state[0] = Complex64::ONE;
+        let mut bond = first.dim().0;
+        for (q_idx, site) in self.sites.iter().enumerate() {
+            let (l, _, r) = site.dim();
+            let prefix = 1usize << q_idx;
+            let mut next = vec![Complex64::new(0.0, 0.0); r * prefix * 2];
+            for a in 0..l.min(bond) {
+                for basis_prefix in 0..prefix {
+                    let v = state[a * prefix + basis_prefix];
+                    if v == Complex64::new(0.0, 0.0) {
+                        continue;
+                    }
+                    for phys in 0..2 {
+                        let dst_basis = basis_prefix + phys * prefix;
+                        for b in 0..r {
+                            next[b * (prefix * 2) + dst_basis] += v * site[[a, phys, b]];
+                        }
+                    }
                 }
-                self.fill_dense_recursive(
-                    site_idx + 1,
-                    b,
-                    basis_prefix | (s << site_idx),
-                    coeff * amp,
-                    state,
-                );
             }
+            state = next;
+            bond = r;
         }
+        let dim = 1usize << self.qubit_count;
+        let mut dense = Array1::zeros(dim);
+        for (idx, v) in state.into_iter().enumerate() {
+            dense[idx % dim] += v;
+        }
+        dense
     }
 }
 
@@ -1915,6 +1918,39 @@ mod exact_gate_tests {
             .zip(dense.state.iter())
             .map(|(a, b)| (a - b).norm())
             .fold(0.0, f64::max)
+    }
+
+    /// A wide-bond state: the dense state is the site-by-site contraction and
+    /// matches the dense simulation. The path-by-path version this replaced
+    /// followed one path per bond index, the product of the bonds, and did
+    /// not finish on this state.
+    #[test]
+    fn to_dense_state_contracts_wide_bonds() {
+        let n = 12;
+        let mut gates = Vec::new();
+        for layer in 0..10 {
+            gates.extend(spread(n, 0.05 * layer as f64));
+            for q in (layer % 2..n - 1).step_by(2) {
+                gates.push(Gate::CNOT(q, q + 1));
+            }
+        }
+        let mut mps = MpsState::try_new_with_bond(n, 64).expect("mps");
+        let mut dense = DenseTnState::try_new(n).expect("dense");
+        for g in &gates {
+            mps.apply_gate(g).expect("mps gate");
+            dense.apply_gate(g);
+        }
+        let bonds: Vec<usize> = mps.sites.iter().map(|s| s.dim().2).collect();
+        assert!(
+            bonds.iter().map(|&b| b as f64).product::<f64>() > 1e10,
+            "bonds {bonds:?} too narrow to test"
+        );
+        let got = mps.to_dense_state();
+        let projected = mps.contract_to_statevector().expect("projection");
+        for (i, (x, y)) in got.iter().zip(dense.state.iter()).enumerate() {
+            assert!((x - y).norm() < 1e-9, "amplitude {i}: {x} vs {y}");
+            assert!((x - projected[i]).norm() < 1e-12, "amplitude {i}");
+        }
     }
 
     /// Random circuits of every unitary gate type, 1 to 6 qubits, match the
