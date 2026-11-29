@@ -619,6 +619,9 @@ fn sample_target_from_dense(
 }
 
 fn control_probabilities(state: &MpsState, gate: &Gate) -> (f64, f64) {
+    if !matches!(gate, Gate::CNOT(..) | Gate::CZ(..) | Gate::CCNOT(..)) {
+        return (0.0, 0.0);
+    }
     if state.qubit_count <= 16 {
         let dense = state.to_dense_state();
         return match gate {
@@ -747,7 +750,9 @@ mod tests {
 
     #[test]
     fn a_cancelled_trace_stops() {
-        let gates = brickwork(6, 4);
+        // One-qubit gates only: a two-qubit gate would also stop in the MPS
+        // update, so the trace's own check would go untested.
+        let gates: Vec<Gate> = (0..6).map(|q| Gate::RY(q, 0.3)).collect();
         let mut state = MpsState::try_new_with_bond(6, 64).expect("mps");
         let (guard, flag) = crate::cancel::OnDrop::new();
         drop(guard);
