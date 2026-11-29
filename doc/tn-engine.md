@@ -1,13 +1,13 @@
 # WQC Tensor-Network Engine
 
 `wqc-core` executes each slice as a **tensor-network (TN) contraction**. The default backend is
-**bond-truncated MPS** (`O(N · χ²)` memory). A dense reference backend remains in `dense.rs` for tests.
+**MPS** at the χ each task names (`O(N · χ²)` memory). A sweep whose bond would exceed it fails; only the trace sweep of an exact or network tree may truncate. A dense reference backend remains in `dense.rs` for tests.
 
 ## Module layout
 
 | File | Role |
 |------|------|
-| `src/tn/mps.rs` | **Default backend** — MPS with SVD bond truncation (`χ = WQC_MPS_MAX_BOND_DIM`) |
+| `src/tn/mps.rs` | **Default backend** — MPS at the task's χ; a split that would drop a singular value above `1e-12` fails |
 | `src/tn/gates.rs` | Gate unitary tensors (1- and 2-qubit); CCNOT via Toffoli decomposition |
 | `src/tn/boundary.rs` | Slice leg fixation (`e_<k>`), compact-register validation |
 | `src/tn/site_order.rs` | Optional `mps_site_order` validation + logical→site gate/observable remap |
@@ -21,8 +21,8 @@
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `WQC_MPS_MAX_BOND_DIM` | `128` | Node/core ceiling on MPS bond dimension `χ` |
-| `mps_max_bond_dim` (per task) | — | Orchestrator recommendation; effective χ = `min(env, task)` |
+| `WQC_MPS_MAX_BOND_DIM` | `512` | This node's χ limit; a task above it is refused, never lowered |
+| `mps_max_bond_dim` (per task) | `128` | The χ the circuit needs, used as sent (at most 512) |
 | `WQC_TN_BACKEND` | `cpu` | `cpu` or `webgpu` (requires `--features webgpu` build) |
 
 `GET /sysinfo` also returns TN probe fields for node startup banners:
@@ -30,7 +30,7 @@
 - `tn_backend_requested` — value of `WQC_TN_BACKEND`
 - `tn_backend_active` — `cpu` or `webgpu` after adapter probe
 - `tn_backend_note` — set when falling back (e.g. adapter not found)
-- `mps_max_bond_dim` — effective χ ceiling from env
+- `mps_max_bond_dim` — this node's χ limit
 
 Memory estimate per slice: `≈ N · χ² · 32` bytes (vs `2^N · 16` for dense).
 MPS allocation is bounded by that workspace against the host budget, not by a fixed
@@ -46,7 +46,7 @@ Build with `cargo build --features webgpu`. At runtime set `WQC_TN_BACKEND=webgp
 | 1-qubit site apply | — | always. A 2×2 is below the merge side threshold, even when `WQC_TN_BACKEND=webgpu` |
 | 2-site merge (θ tensor) | tiled f32 GEMM (`gemm.wgsl`), including one batched product for a layer of disjoint adjacent CNOT/CZ | native f64 below the measured side |
 | 2-qubit unitary on θ | — | native f64 |
-| Bond truncation | the matmuls of a randomized SVD, f32, when that product is at least the measured side | full `nalgebra` f64 SVD below side 160, and again when the χ cut is ambiguous. Fused Jacobi stays a conformance kernel |
+| Bond split | — (the GPU split does not report the weight it drops, so a sweep that refuses truncation does not use it) | full `nalgebra` f64 SVD. The randomized SVD (f32 matmuls on WebGPU) only serves the tree trace sweep, the one sweep that may truncate. Fused Jacobi stays a conformance kernel |
 
 `WorkReport` includes `tn_backend` (`cpu` / `webgpu`) and `vram_peak_bytes` (peak GPU buffer allocation per task).
 

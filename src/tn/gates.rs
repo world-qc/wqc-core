@@ -1,6 +1,6 @@
 //! Gate unitary tensors for TN / MPS contraction.
 
-use crate::engine::Gate;
+use crate::engine::{EngineError, Gate};
 use num_complex::Complex64;
 
 pub type Mat2 = [[Complex64; 2]; 2];
@@ -111,24 +111,74 @@ pub fn two_qubit_matrix(gate: &Gate) -> Mat4 {
     }
 }
 
+/// The largest χ a dispatch may ask for (mps-scalar.md §2).
+pub const PROTOCOL_MAX_BOND_DIM: usize = 512;
+
+/// χ of a task that names none.
+pub const DEFAULT_BOND_DIM: usize = 128;
+
+/// This node's χ limit: `WQC_MPS_MAX_BOND_DIM`, else the protocol maximum.
 pub fn max_bond_dim_from_env() -> usize {
     std::env::var("WQC_MPS_MAX_BOND_DIM")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|&chi| chi > 0)
-        .unwrap_or(128)
+        .unwrap_or(PROTOCOL_MAX_BOND_DIM)
 }
 
-/// Per-task χ from the orchestrator, capped by the node/core env default.
-pub fn resolve_bond_dim(task_override: Option<usize>) -> usize {
-    let env = max_bond_dim_from_env();
-    match task_override.filter(|&chi| chi > 0) {
-        Some(task) => env.min(task),
-        None => env,
+/// The χ a task runs at. A dispatch's `mps_max_bond_dim` is the χ its
+/// circuit needs, so it is never lowered: a value above the protocol maximum
+/// or above this node's limit is refused before any work. A task that names
+/// none runs at [`DEFAULT_BOND_DIM`], within the node's limit.
+pub fn resolve_bond_dim(task_chi: Option<usize>) -> Result<usize, EngineError> {
+    resolve_bond_dim_with_limit(task_chi, max_bond_dim_from_env())
+}
+
+fn resolve_bond_dim_with_limit(
+    task_chi: Option<usize>,
+    limit: usize,
+) -> Result<usize, EngineError> {
+    match task_chi.filter(|&chi| chi > 0) {
+        Some(chi) if chi > PROTOCOL_MAX_BOND_DIM => Err(EngineError::ExecutionFailed(format!(
+            "mps_max_bond_dim {chi} is above the protocol maximum {PROTOCOL_MAX_BOND_DIM}"
+        ))),
+        Some(chi) if chi > limit => Err(EngineError::ExecutionFailed(format!(
+            "mps_max_bond_dim {chi} is above this node's limit {limit} (WQC_MPS_MAX_BOND_DIM)"
+        ))),
+        Some(chi) => Ok(chi),
+        None => Ok(DEFAULT_BOND_DIM.min(limit)),
     }
 }
 
 /// Bond dimension large enough for exact simulation on `qubit_count` wires.
 pub fn exact_bond_dim(qubit_count: usize) -> usize {
     1usize << (qubit_count.min(20) / 2 + 1)
+}
+
+#[cfg(test)]
+mod bond_tests {
+    use super::*;
+
+    #[test]
+    fn a_dispatched_chi_is_used_as_sent_or_refused() {
+        // Never lowered to the node's limit: a lower χ would truncate.
+        assert_eq!(resolve_bond_dim_with_limit(Some(300), 512).unwrap(), 300);
+        assert_eq!(resolve_bond_dim_with_limit(Some(64), 128).unwrap(), 64);
+        let err = resolve_bond_dim_with_limit(Some(256), 128).unwrap_err();
+        assert!(
+            err.to_string().contains("above this node's limit 128"),
+            "{err}"
+        );
+        let err = resolve_bond_dim_with_limit(Some(1024), 4096).unwrap_err();
+        assert!(
+            err.to_string().contains("above the protocol maximum 512"),
+            "{err}"
+        );
+        // A task that names no χ runs at the default, within the limit.
+        assert_eq!(
+            resolve_bond_dim_with_limit(None, 512).unwrap(),
+            DEFAULT_BOND_DIM
+        );
+        assert_eq!(resolve_bond_dim_with_limit(Some(0), 64).unwrap(), 64);
+    }
 }

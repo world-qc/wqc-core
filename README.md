@@ -7,7 +7,7 @@
 
 `wqc-core` is the computational heart of the World Quantum Computer (WQC) protocol.
 It is a Rust quantum circuit executor optimized for **Decentralized Proof of Useful Work (D-PoUW)**:
-each slice is contracted as a **tensor network** (default: bond-truncated MPS), then proven with a zk-STARK.
+each slice is contracted as a **tensor network** (default: MPS at the χ the task names), then proven with a zk-STARK.
 
 ## Role in the WQC pipeline
 
@@ -25,13 +25,13 @@ is described in [wqc-docs `spec/architecture-current.md` §3](https://github.com
 
 ## Key Features
 
-- **Tensor-network execution**: Gate-by-gate MPS contraction with SVD bond truncation (`O(N · χ²)` memory).
+- **Tensor-network execution**: Gate-by-gate MPS contraction with SVD splits at the task's χ (`O(N · χ²)` memory).
 - **zk-STARK D-PoUW**: Plonky3 uni-STARK over the execution trace (`wqc-stark-engine`); no re-execution on verify.
 - **Compact-register slices**: Width `qubit_count = N − |assignments|`; scalar output = ⟨0…0|ψ⟩ amplitude.
 - **Gate set**: H, X, Y, Z, T, S, CNOT, CZ, RX, RY, RZ, CCNOT, terminal Z-basis **MEASURE**, mid-circuit **RESET** and classical **IF**.
 - **Output modes**: `statevector_scalar` (default), `sample_counts` (seed-bound histograms, Qiskit bitstring order), and `expectation` (Pauli observables; no `MEASURE` gates).
 - **Public-input binding**: `circuit_id`, `sub_task_id`, `node_id`, `slice_id`, `output_result_hash`, plus `measurement_spec_hash` and `security_level` when the proof binds them.
-- **Orchestrator χ hints**: Per-task `mps_max_bond_dim` capped by node env `WQC_MPS_MAX_BOND_DIM`.
+- **Exact MPS**: Per-task `mps_max_bond_dim` is the χ the circuit needs and is used as sent. A sweep that would truncate fails (`mps bond exceeded chi`) instead of returning an approximate result.
 - **WebGPU MPS kernels**: `--features webgpu`, `WQC_TN_BACKEND=webgpu` (see `doc/tn-engine.md`).
 - **WorkReport metrics**: `trace_rows`, `gate_count`, `compute_wall_ms`, `prove_wall_ms`, `proof_bytes`, plus `tn_backend` and `vram_peak_bytes` on the WebGPU path — forwarded upstream for gas settlement.
 
@@ -44,7 +44,7 @@ is described in [wqc-docs `spec/architecture-current.md` §3](https://github.com
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `WQC_MPS_MAX_BOND_DIM` | `128` | Node ceiling on MPS bond dimension χ |
+| `WQC_MPS_MAX_BOND_DIM` | `512` | This node's χ limit. A task asking for more is refused (`400`); a task naming no χ runs at 128 |
 | `WQC_TN_BACKEND` | `cpu` | `webgpu` offloads 1q/merge kernels (needs `--features webgpu`) |
 | `WQC_CONNECTION_MODE` | `uds` | `uds` (Unix socket) or `tcp` |
 | `WQC_SOCKET_PATH` | `/var/run/wqc-core.sock` | Unix socket path when `WQC_CONNECTION_MODE=uds` |
@@ -57,7 +57,7 @@ is described in [wqc-docs `spec/architecture-current.md` §3](https://github.com
 | `WQC_SV_THREADS` | all cores | Threads v2 leaves prove on (their own pool; the global pool stays at `RAYON_NUM_THREADS`) |
 | `RAYON_NUM_THREADS` | `1` | Worker threads for prove (lower on memory-constrained hosts) |
 
-Memory per slice: `≈ N · χ² · 32` bytes. Orchestrator may send a lower `mps_max_bond_dim` per task.
+Memory per slice: `≈ N · χ² · 32` bytes, at the χ the task names.
 
 On Windows, `WQC_CONNECTION_MODE=uds` is unsupported; the process falls back to TCP automatically.
 
@@ -166,7 +166,7 @@ without `--release` is acceptable for faster local iteration).
 
 - **Rust**: 1.95+ (see `AGENTS.md`)
 - **Build layout**: clone [`wqc-stark-engine`](https://github.com/world-qc/wqc-stark-engine) as a **sibling** directory (`../wqc-stark-engine/`). `Cargo.toml` `[patch]` uses the local checkout; see [CONTRIBUTING.md](CONTRIBUTING.md).
-- **RAM**: Scales with circuit size; [`wqc-miner`](https://github.com/world-qc/wqc-miner) caps host usage via `max_memory_gb` in [`settings.toml`](https://github.com/world-qc/wqc-miner/blob/main/settings.toml.example). Default tensor-network accuracy ceiling is χ=`128` in core; advanced operators may `export WQC_MPS_MAX_BOND_DIM=…` before launch (see [`doc/tn-engine.md`](doc/tn-engine.md))
+- **RAM**: Scales with circuit size; [`wqc-miner`](https://github.com/world-qc/wqc-miner) caps host usage via `max_memory_gb` in [`settings.toml`](https://github.com/world-qc/wqc-miner/blob/main/settings.toml.example). MPS results are exact: a task names the χ it needs, up to 512, and a sweep that would exceed it fails. `WQC_MPS_MAX_BOND_DIM` lowers this node's limit; tasks above it are refused and go to other nodes (see [`doc/tn-engine.md`](doc/tn-engine.md))
 - **Key deps**: `nalgebra` (SVD), `wqc-stark-engine` (Plonky3), `axum`, `sha3`
 
 ### Quick start

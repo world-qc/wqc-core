@@ -286,6 +286,7 @@ pub fn contract_tree(
         // The exact amplitude is not an AIR witness. The trace stays the sweep
         // so the existing prover still has rows; it does not constrain `amp`.
         state.max_bond_dim = state.max_bond_dim.min(TREE_TRACE_BOND);
+        state.allow_truncation();
         let trace = super::trace::execute_with_trace(qubit_count, gates, state)?;
         return Ok((
             ComplexResult {

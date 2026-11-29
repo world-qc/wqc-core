@@ -55,7 +55,8 @@ pub struct ComputeTask {
     pub slice_assignments: Vec<SliceAssignment>,
     /// Pruned gate list for this slice (already optimized upstream).
     pub circuit: Vec<crate::engine::Gate>,
-    /// Orchestrator-recommended MPS bond dimension χ (capped by `WQC_MPS_MAX_BOND_DIM`).
+    /// MPS bond dimension χ the circuit needs, used as sent. Above 512 or the
+    /// node's `WQC_MPS_MAX_BOND_DIM` the task is refused; absent or 0 is 128.
     #[serde(default)]
     pub mps_max_bond_dim: Option<usize>,
     /// Optional MPS path: `site_order[site] = logical` compact qubit (identity if absent/empty).
@@ -469,7 +470,8 @@ fn compute(mut task: ComputeTask) -> Result<ComputeResponse, (StatusCode, String
                 "mps_time_split is outside the gate list".into(),
             ));
         }
-        let chi = crate::tn::resolve_bond_dim(task.mps_max_bond_dim);
+        let chi = crate::tn::resolve_bond_dim(task.mps_max_bond_dim)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
         let (amp, trace, scope, ket, bra) = crate::tn::mps::contract_time_split_with_trace(
             task.qubit_count,
             &unitary_gates,
