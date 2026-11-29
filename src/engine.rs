@@ -147,7 +147,7 @@ impl ContractionWorkspace {
         original_qubit_count: usize,
         mps_max_bond_dim: Option<usize>,
     ) -> Result<Self, EngineError> {
-        let chi = crate::tn::resolve_bond_dim(mps_max_bond_dim);
+        let chi = crate::tn::resolve_bond_dim(mps_max_bond_dim)?;
         let reserved_bytes = (qubit_count as u64)
             .saturating_mul(chi as u64)
             .saturating_mul(chi as u64)

@@ -469,7 +469,8 @@ fn compute(mut task: ComputeTask) -> Result<ComputeResponse, (StatusCode, String
                 "mps_time_split is outside the gate list".into(),
             ));
         }
-        let chi = crate::tn::resolve_bond_dim(task.mps_max_bond_dim);
+        let chi = crate::tn::resolve_bond_dim(task.mps_max_bond_dim)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
         let (amp, trace, scope, ket, bra) = crate::tn::mps::contract_time_split_with_trace(
             task.qubit_count,
             &unitary_gates,

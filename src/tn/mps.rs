@@ -16,7 +16,7 @@ use nalgebra::DMatrix;
 use ndarray::{Array1, Array3, Array4};
 use num_complex::Complex64;
 
-use super::gates::{max_bond_dim_from_env, swap_matrix, two_qubit_matrix, unary_matrix, Mat4};
+use super::gates::{resolve_bond_dim, swap_matrix, two_qubit_matrix, unary_matrix, Mat4};
 
 #[cfg(feature = "webgpu")]
 use super::engine_status::shared_gpu_device;
@@ -76,7 +76,13 @@ pub static GPU_TWO_Q_FALLBACKS: std::sync::atomic::AtomicU64 = std::sync::atomic
 
 impl MpsState {
     pub fn try_new(qubit_count: usize) -> Result<Self, EngineError> {
-        Self::try_new_with_bond(qubit_count, max_bond_dim_from_env())
+        Self::try_new_with_bond(qubit_count, resolve_bond_dim(None)?)
+    }
+
+    /// Lets splits shorten bonds above χ. Only for a sweep whose state is not
+    /// a result, such as the trace sweep of an exact tree.
+    pub(crate) fn allow_truncation(&mut self) {
+        self.reject_truncation = false;
     }
 
     pub fn try_new_with_bond(qubit_count: usize, max_bond_dim: usize) -> Result<Self, EngineError> {
@@ -115,7 +121,9 @@ impl MpsState {
             sites,
             qubit_count,
             max_bond_dim,
-            reject_truncation: false,
+            // χ is what the circuit needs (mps-scalar.md §5.3): a bond above
+            // it is an error, never a shorter bond and a wrong result.
+            reject_truncation: true,
             #[cfg(feature = "webgpu")]
             gpu: shared_gpu_device(),
             #[cfg(feature = "webgpu")]
@@ -444,6 +452,10 @@ impl MpsState {
         u: &Mat4,
         ctrl_is_first: bool,
     ) -> Result<bool, EngineError> {
+        // The GPU split keeps χ modes without reporting what it drops.
+        if self.reject_truncation {
+            return Ok(false);
+        }
         let rows = self.sites[p].dim().0.saturating_mul(2);
         let cols = self.sites[q].dim().2.saturating_mul(2);
         if !super::gpu::svd_uses_gpu(rows.max(cols)) {
@@ -1481,6 +1493,24 @@ mod tests {
     use super::*;
     use crate::engine::Gate;
     use crate::tn::gates::exact_bond_dim;
+
+    /// Two Bell pairs across the middle cut need χ 4. At χ 2 the sweep used
+    /// to keep half the state and return 0 for an amplitude of 0.5.
+    #[test]
+    fn a_sweep_whose_bond_exceeds_chi_is_refused() {
+        let gates = vec![Gate::H(1), Gate::CNOT(1, 2), Gate::H(0), Gate::CNOT(0, 3)];
+        let run = |chi: usize| -> Result<Complex64, EngineError> {
+            let mut mps = MpsState::try_new_with_bond(4, chi)?;
+            for g in &gates {
+                mps.apply_gate(g)?;
+            }
+            Ok(mps.amplitude_at_compact_zero())
+        };
+        let err = run(2).expect_err("χ 2 is too small");
+        assert!(err.to_string().contains("mps bond exceeded chi"), "{err}");
+        let amp = run(4).expect("χ 4 is exact");
+        assert!((amp - Complex64::new(0.5, 0.0)).norm() < 1e-12, "{amp}");
+    }
 
     #[test]
     fn mps_h_gate_matches_dense_amplitude() {

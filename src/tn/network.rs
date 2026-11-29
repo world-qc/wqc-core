@@ -1323,6 +1323,7 @@ mod tests {
         assert_eq!(mps.max_bond_dim, TREE_TRACE_BOND);
         let trace_at = |chi: usize| {
             let mut slice = MpsState::try_new_with_bond(n, chi).expect("mps");
+            slice.allow_truncation();
             crate::tn::contract_slice(n, &gates, &[], n, &mut slice)
                 .expect("slice")
                 .1
