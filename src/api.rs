@@ -55,7 +55,8 @@ pub struct ComputeTask {
     pub slice_assignments: Vec<SliceAssignment>,
     /// Pruned gate list for this slice (already optimized upstream).
     pub circuit: Vec<crate::engine::Gate>,
-    /// Orchestrator-recommended MPS bond dimension χ (capped by `WQC_MPS_MAX_BOND_DIM`).
+    /// MPS bond dimension χ the circuit needs, used as sent. Above 512 or the
+    /// node's `WQC_MPS_MAX_BOND_DIM` the task is refused; absent or 0 is 128.
     #[serde(default)]
     pub mps_max_bond_dim: Option<usize>,
     /// Optional MPS path: `site_order[site] = logical` compact qubit (identity if absent/empty).

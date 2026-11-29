@@ -68,7 +68,10 @@ paths:
         wires). `sample_result` and `expectation_result` appear only in their
         respective `output_mode`.
 
-        Effective MPS bond dimension is `min(mps_max_bond_dim, WQC_MPS_MAX_BOND_DIM)`.
+        The MPS runs at `mps_max_bond_dim` as sent (128 when absent or 0). A
+        value above 512 or above the node's `WQC_MPS_MAX_BOND_DIM` is a `400`.
+        A sweep whose bond would exceed it fails with `500`
+        `mps bond exceeded chi`; no result comes from a truncated MPS.
         Memory per slice is roughly `qubit_count · χ² · 32` bytes; allocation
         failure is a `400`.
 
@@ -553,7 +556,7 @@ components:
         mps_max_bond_dim:
           type: integer
           nullable: true
-          description: Orchestrator χ recommendation; capped by `WQC_MPS_MAX_BOND_DIM`
+          description: χ the circuit needs, at most 512 and at most the node's `WQC_MPS_MAX_BOND_DIM`; never lowered
         mps_site_order:
           type: array
           nullable: true
@@ -880,7 +883,7 @@ components:
           description: Present only when requested and active differ
         mps_max_bond_dim:
           type: integer
-          description: This process's χ ceiling
+          description: This node's χ limit (`WQC_MPS_MAX_BOND_DIM`, 512 when unset)
         pcs_memory_policy:
           type: string
           enum: [refuse, spill]
