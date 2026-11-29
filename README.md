@@ -144,8 +144,8 @@ in the orchestrator through `libwqc_stark_verifier` (FFI), not here.
 ## Testing
 
 ```bash
-cargo test --release --locked          # CI suite (skips #[ignore])
-cargo test --release --locked -- --ignored   # Plonky3 STARK prove/verify roundtrips (local; can take a long time)
+cargo test --release --locked          # CI suite, Plonky3 STARK prove/verify roundtrips included
+cargo test --release --locked -- --ignored   # Timing and GPU measurements (local)
 ```
 
 GitHub Actions runs the fast release suite only (`timeout-minutes: 45`). Heavy STARK

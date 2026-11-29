@@ -52,8 +52,8 @@ jobs:
         working-directory: wqc-core
         run: cargo build --locked --verbose
 
-      # Fast suite only (release). STARK prove roundtrips are #[ignore] — run locally:
-      #   cargo test --release -- --ignored
+      # Release, STARK prove roundtrips included. Only timing and GPU measurements are
+      # #[ignore]; run them locally with `cargo test --release -- --ignored`.
       - name: cargo test (release, skip ignored)
         working-directory: wqc-core
         run: cargo test --release --locked --verbose

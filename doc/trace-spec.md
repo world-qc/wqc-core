@@ -143,4 +143,5 @@ Trace alignment between `wqc-core` and `wqc-stark-core` is complete for multi-ta
 Cross-check the AIR rules and transcript layout in
 [`wqc-stark-engine` README](https://github.com/world-qc/wqc-stark-engine) and
 [`wqc-docs/spec/zk-STARK.md`](https://github.com/world-qc/wqc-docs/blob/main/spec/zk-STARK.md).
-Run `cargo test --release -- --ignored` in both repositories for full prove/verify roundtrips.
+wqc-core runs its prove/verify roundtrips in `cargo test --release`; wqc-stark-engine keeps
+some behind `cargo test --release -- --ignored`.
