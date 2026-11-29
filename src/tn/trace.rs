@@ -69,6 +69,8 @@ where
     let mut air_amps: HashMap<usize, AirAmpState> = HashMap::new();
     let mut i = 0;
     while i < gates.len() {
+        // A client that has gone stops the trace at the next gate.
+        crate::cancel::check()?;
         let gate = &gates[i];
         if matches!(gate, Gate::MEASURE(_) | Gate::RESET(_) | Gate::IF(_)) {
             i += 1;
@@ -617,6 +619,9 @@ fn sample_target_from_dense(
 }
 
 fn control_probabilities(state: &MpsState, gate: &Gate) -> (f64, f64) {
+    if !matches!(gate, Gate::CNOT(..) | Gate::CZ(..) | Gate::CCNOT(..)) {
+        return (0.0, 0.0);
+    }
     if state.qubit_count <= 16 {
         let dense = state.to_dense_state();
         return match gate {
@@ -707,4 +712,52 @@ fn push_terminal_trace_row(
         v1_im,
         logical_target as f64,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tn::mps::MpsState;
+
+    fn brickwork(n: usize, depth: usize) -> Vec<Gate> {
+        let mut gates = Vec::new();
+        for layer in 0..depth {
+            for q in 0..n {
+                gates.push(Gate::RY(q, 0.3 + 0.17 * (q + layer) as f64));
+            }
+            for q in (layer % 2..n - 1).step_by(2) {
+                gates.push(Gate::CNOT(q, q + 1));
+            }
+        }
+        gates
+    }
+
+    /// The trace of a 10-qubit RY+CNOT circuit of depth 8, which took over
+    /// 900 s when every row's dense state followed the bond paths one by one.
+    #[test]
+    fn trace_of_a_ten_qubit_brickwork_finishes() {
+        let gates = brickwork(10, 8);
+        let mut state = MpsState::try_new_with_bond(10, 128).expect("mps");
+        let started = std::time::Instant::now();
+        let trace = execute_with_trace(10, &gates, &mut state).expect("trace");
+        assert!(!trace.is_empty());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "trace took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_cancelled_trace_stops() {
+        // One-qubit gates only: a two-qubit gate would also stop in the MPS
+        // update, so the trace's own check would go untested.
+        let gates: Vec<Gate> = (0..6).map(|q| Gate::RY(q, 0.3)).collect();
+        let mut state = MpsState::try_new_with_bond(6, 64).expect("mps");
+        let (guard, flag) = crate::cancel::OnDrop::new();
+        drop(guard);
+        let err = crate::cancel::run(flag, || execute_with_trace(6, &gates, &mut state))
+            .expect_err("cancelled");
+        assert!(err.to_string().contains(crate::cancel::CANCELLED), "{err}");
+    }
 }

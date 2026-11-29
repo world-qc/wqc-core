@@ -234,6 +234,8 @@ pub fn sample_mid_circuit_measurements_with_trace(
     let mut counts = std::collections::BTreeMap::new();
     let mut traces = Vec::with_capacity(shots as usize);
     for shot in 0..shots {
+        // A client that has gone stops the trajectory at the next shot.
+        crate::cancel::check()?;
         let shot_seed = seed.wrapping_add(shot);
         let trace = simulate_one_shot_with_trace(
             gates,
@@ -274,6 +276,8 @@ fn simulate_one_shot_with_trace(
     let mut measures = Vec::new();
 
     for (gate_index, gate) in gates.iter().enumerate() {
+        // A shot of a deep 20-qubit circuit can take seconds on its own.
+        crate::cancel::check()?;
         match gate {
             Gate::MEASURE(spec) => {
                 let pre_measure_statevector: Vec<(f64, f64)> =
@@ -411,6 +415,37 @@ fn normalize_dense(state: &mut DenseTnState) {
 mod tests {
     use super::*;
     use crate::engine::{Gate, IfParams};
+
+    #[test]
+    fn a_cancelled_trajectory_stops() {
+        let gates = vec![
+            Gate::H(0),
+            Gate::MEASURE(crate::engine::MeasureParams { qubit: 0, cbit: 0 }),
+        ];
+        let (guard, flag) = crate::cancel::OnDrop::new();
+        drop(guard);
+        let err = crate::cancel::run(flag, || {
+            sample_mid_circuit_measurements_with_trace(&gates, 1, 1, 100, 7, None)
+        })
+        .expect_err("cancelled");
+        assert!(err.to_string().contains(crate::cancel::CANCELLED), "{err}");
+    }
+
+    #[test]
+    fn a_cancelled_shot_stops_between_gates() {
+        let gates = vec![
+            Gate::H(0),
+            Gate::MEASURE(crate::engine::MeasureParams { qubit: 0, cbit: 0 }),
+        ];
+        let (guard, flag) = crate::cancel::OnDrop::new();
+        drop(guard);
+        let Err(err) = crate::cancel::run(flag, || {
+            simulate_one_shot_with_trace(&gates, 1, 1, 0, 7, None)
+        }) else {
+            panic!("a cancelled shot finished");
+        };
+        assert!(err.to_string().contains(crate::cancel::CANCELLED), "{err}");
+    }
 
     /// Exact distribution of the classical register, branching on every
     /// MEASURE and RESET outcome (circuit-payload §1, §2.1). Independent of
