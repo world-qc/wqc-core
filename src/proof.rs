@@ -241,7 +241,6 @@ mod integration_tests {
     use base64::Engine;
 
     #[test]
-    #[ignore = "slow Plonky3 prove; local only — not run in CI"]
     fn h_circuit_executor_trace_proves_and_verifies() {
         let mut workspace = ContractionWorkspace::try_allocate(1, 1).expect("allocate");
         let mut circuit = Circuit::new(1);
@@ -277,7 +276,6 @@ mod integration_tests {
     }
 
     #[test]
-    #[ignore = "slow Plonky3 prove; local only — not run in CI"]
     fn inactive_cnot_circuit_executor_trace_proves_and_verifies() {
         let mut workspace = ContractionWorkspace::try_allocate(2, 2).expect("allocate");
         let mut circuit = Circuit::new(2);
@@ -312,7 +310,6 @@ mod integration_tests {
     }
 
     #[test]
-    #[ignore = "slow Plonky3 prove; local only — not run in CI"]
     fn bell_sample_counts_proof_embeds_distribution_tail() {
         let mut workspace = ContractionWorkspace::try_allocate(2, 2).expect("allocate");
         let mut circuit = Circuit::new(2);
@@ -387,7 +384,6 @@ mod integration_tests {
     }
 
     #[test]
-    #[ignore = "slow Plonky3 prove; local only — not run in CI"]
     fn mid_circuit_if_compose_proves_and_verifies() {
         use crate::engine::{Gate, IfParams};
         use crate::mid_circuit::{
@@ -411,7 +407,10 @@ mod integration_tests {
             sample_mid_circuit_measurements_with_trace(&gates, 2, 2, 16, 42, None)
                 .expect("trajectory sample");
         let output_hash = calculate_sample_result_hash(&sample);
-        let trajectory = build_trajectory_segment(&trace, 2, 42, 16, "spec-hash".into());
+        let spec_hash = crate::distribution_proof::calculate_measurement_spec_hash(
+            &crate::mid_circuit::collect_measures(&gates),
+        );
+        let trajectory = build_trajectory_segment(&trace, 2, 42, 16, spec_hash);
 
         let mut workspace = ContractionWorkspace::try_allocate(2, 2).expect("allocate");
         let unitary_gates = extract_unitary_gates_for_proof(&gates);
@@ -448,7 +447,6 @@ mod integration_tests {
     }
 
     #[test]
-    #[ignore = "slow Plonky3 prove; local only — not run in CI"]
     fn mid_circuit_compose_rejects_tampered_transcript() {
         use crate::engine::{Gate, IfParams};
         use crate::mid_circuit::{
@@ -470,7 +468,10 @@ mod integration_tests {
         let (sample, trace) =
             sample_mid_circuit_measurements_with_trace(&gates, 2, 2, 8, 7, None).expect("sample");
         let output_hash = calculate_sample_result_hash(&sample);
-        let trajectory = build_trajectory_segment(&trace, 2, 7, 8, "spec".into());
+        let spec_hash = crate::distribution_proof::calculate_measurement_spec_hash(
+            &crate::mid_circuit::collect_measures(&gates),
+        );
+        let trajectory = build_trajectory_segment(&trace, 2, 7, 8, spec_hash);
 
         let mut workspace = ContractionWorkspace::try_allocate(2, 2).expect("allocate");
         let mut unitary_circuit = Circuit::new(2);
