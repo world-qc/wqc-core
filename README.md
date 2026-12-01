@@ -78,7 +78,8 @@ response JSON. A rendered reference is published at
 
 A request body over 16 MiB gets `413 Payload Too Large`. That is twice the orchestrator's
 8 MiB submission limit, because a dispatch adds the contraction tree and site order to the
-circuit.
+circuit. `/leaf_pcs` and `/verify` carry a leaf proof in base64 and take up to 48 MiB: a
+result carries at most 32 MiB.
 
 There is no auth layer and CORS is permissive. This API is for `wqc-node` on the same
 host; do not expose it to a network. The default transport is a **Unix domain socket**.
