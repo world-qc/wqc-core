@@ -41,7 +41,9 @@ const MAX_REQUEST_BYTES: usize = 16 << 20;
 
 /// The largest body of `/leaf_pcs` and `/verify`, which carry a leaf proof as base64. A
 /// result carries at most 32 MiB (the node and orchestrator frame limit), so its proof in
-/// base64 is under 43 MiB; the rest is a few public inputs.
+/// base64 is under 43 MiB; the rest is a few public inputs. This holds for v1 proofs,
+/// whose `sv_state_b64` is empty: the orchestrator asks for a leaf PCS only for v1 leaves
+/// (`requestLeafPcs` skips v2 ones). A v2 leaf PCS would add its state and need more.
 const MAX_PROOF_REQUEST_BYTES: usize = 48 << 20;
 
 fn app() -> Router {
