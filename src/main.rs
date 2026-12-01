@@ -39,11 +39,22 @@ mod trajectory_proof;
 /// and site order to its circuit, so core takes twice that. axum's default is 2 MiB.
 const MAX_REQUEST_BYTES: usize = 16 << 20;
 
+/// The largest body of `/leaf_pcs` and `/verify`, which carry a leaf proof as base64. A
+/// result carries at most 32 MiB (the node and orchestrator frame limit), so its proof in
+/// base64 is under 43 MiB; the rest is a few public inputs.
+const MAX_PROOF_REQUEST_BYTES: usize = 48 << 20;
+
 fn app() -> Router {
     Router::new()
         .route("/compute", post(api::handle_compute))
-        .route("/verify", post(api::handle_verify))
-        .route("/leaf_pcs", post(api::handle_leaf_pcs))
+        .route(
+            "/verify",
+            post(api::handle_verify).layer(DefaultBodyLimit::max(MAX_PROOF_REQUEST_BYTES)),
+        )
+        .route(
+            "/leaf_pcs",
+            post(api::handle_leaf_pcs).layer(DefaultBodyLimit::max(MAX_PROOF_REQUEST_BYTES)),
+        )
         .route("/gates", axum::routing::get(api::get_supported_gates))
         .route("/sysinfo", axum::routing::get(api::get_system_info))
         .route(
@@ -251,9 +262,13 @@ mod tests {
     use axum::http::{Request, StatusCode};
 
     async fn post_compute(bytes: usize) -> StatusCode {
-        // A JSON string of `bytes` in all: read in full, then refused as no compute request.
+        post_json_string("/compute", bytes).await
+    }
+
+    async fn post_json_string(path: &str, bytes: usize) -> StatusCode {
+        // A JSON string of `bytes` in all: read in full, then refused as no request of the route.
         let body = format!("\"{}\"", "a".repeat(bytes - 2));
-        let req = Request::post("/compute")
+        let req = Request::post(path)
             .header("content-type", "application/json")
             .body(Body::from(body))
             .unwrap();
@@ -278,5 +293,23 @@ mod tests {
             post_compute(MAX_REQUEST_BYTES + 1).await,
             StatusCode::PAYLOAD_TOO_LARGE
         );
+    }
+
+    /// A leaf proof of a 32 MiB result, in base64, fits `/leaf_pcs` and `/verify`; their
+    /// limit is not the one of `/compute`.
+    #[tokio::test]
+    async fn proof_routes_read_requests_up_to_their_limit() {
+        for path in ["/leaf_pcs", "/verify"] {
+            assert_eq!(
+                post_json_string(path, (32 << 20) * 4 / 3 + 1024).await,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{path}"
+            );
+            assert_eq!(
+                post_json_string(path, MAX_PROOF_REQUEST_BYTES + 1).await,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "{path}"
+            );
+        }
     }
 }
