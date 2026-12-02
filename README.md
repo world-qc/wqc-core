@@ -67,6 +67,11 @@ On Windows, `WQC_CONNECTION_MODE=uds` is unsupported; the process falls back to 
 response JSON. A rendered reference is published at
 <https://world-qc.github.io/wqc-docs/core/>. The table below is an index only.
 
+The crate version and the spec's `info.version` follow the
+[`wqc-miner`](https://github.com/world-qc/wqc-miner) release that ships this
+build: release `v0.12.2` ships `wqc-core` `0.12.2`. The miner's release
+workflow refuses a tag that differs from either.
+
 | Method | Path | Description |
 |--------|------|-------------|
 | `POST` | `/compute` | Contract slice + generate STARK proof |
