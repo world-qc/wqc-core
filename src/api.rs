@@ -13,6 +13,7 @@ use crate::expectation::{
     calculate_expectation_result_hash, compute_expectations, validate_expectation_task,
     ExpectationResult, ObservableSpec,
 };
+use crate::mid_circuit::MAX_TRAJECTORY_QUBITS;
 use crate::mid_circuit::{
     extract_unitary_gates_for_proof, sample_mid_circuit_measurements_with_trace,
     uses_mid_circuit_semantics, validate_phase_c_sample_circuit,
@@ -264,9 +265,6 @@ fn reject_reset_and_if(circuit: &[crate::engine::Gate], mode: &str) -> Result<()
     Ok(())
 }
 
-/// The trajectory sampler's limit (`sample_mid_circuit_measurements_with_trace`).
-const MAX_TRAJECTORY_QUBITS: usize = 20;
-
 fn validate_sample_task(
     task: &ComputeTask,
     measures: &[crate::engine::MeasureParams],
@@ -307,13 +305,22 @@ fn validate_sample_task(
                 return Err("readout_error must be in [0, 1]".into());
             }
         }
-        // Noise is sampled one shot at a time on the dense state.
-        if noise.is_active() && task.qubit_count > MAX_TRAJECTORY_QUBITS {
-            return Err(format!(
-                "sample_counts with noise requires qubit_count <= {MAX_TRAJECTORY_QUBITS} (got {})",
-                task.qubit_count
-            ));
-        }
+    }
+    // A noisy or mid-circuit circuit is sampled one shot at a time on the
+    // dense state; refuse it here (400), not in the sampler (500).
+    let noisy = task.noise_model.as_ref().is_some_and(|n| n.is_active());
+    if (noisy || uses_mid_circuit_semantics(&task.circuit))
+        && task.qubit_count > MAX_TRAJECTORY_QUBITS
+    {
+        let kind = if noisy {
+            "with noise"
+        } else {
+            "with mid-circuit semantics"
+        };
+        return Err(format!(
+            "sample_counts {kind} requires qubit_count <= {MAX_TRAJECTORY_QUBITS} (got {})",
+            task.qubit_count
+        ));
     }
 
     Ok(())
@@ -529,8 +536,9 @@ fn compute(mut task: ComputeTask) -> Result<ComputeResponse, (StatusCode, String
         let seed = task.sample_seed.unwrap_or(0);
         // Noise is drawn per shot, so a noisy circuit is sampled one shot at
         // a time even when it only measures at the end.
-        if uses_mid_circuit_semantics(&task.circuit) || noise.is_some() {
-            let (sample, trace) = sample_mid_circuit_measurements_with_trace(
+        if noise.is_some() {
+            // Noise is not bound: its trace is not proved, so none is kept.
+            let sample = crate::mid_circuit::sample_measurements_untraced(
                 &task.circuit,
                 task.qubit_count,
                 classical_bit_count,
@@ -539,9 +547,18 @@ fn compute(mut task: ComputeTask) -> Result<ComputeResponse, (StatusCode, String
                 noise,
             )
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            // Noise is not bound: its trace is not proved.
-            let bound_trace = if noise.is_none() { Some(trace) } else { None };
-            (Some(sample), bound_trace)
+            (Some(sample), None)
+        } else if uses_mid_circuit_semantics(&task.circuit) {
+            let (sample, trace) = sample_mid_circuit_measurements_with_trace(
+                &task.circuit,
+                task.qubit_count,
+                classical_bit_count,
+                shots,
+                seed,
+                None,
+            )
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            (Some(sample), Some(trace))
         } else {
             let (_, terminal_measures) = split_unitary_and_measures(&task.circuit)
                 .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
@@ -967,6 +984,24 @@ mod tests {
         assert!(err.contains("qubit_count <= 20"), "{err}");
         task.noise_model = Some(NoiseModel::default());
         assert!(validate_sample_task(&task, &measures).is_ok());
+    }
+
+    // A mid-circuit circuit over the sampler's qubits is refused before it is
+    // computed (400), as a noisy one is, not by the sampler (500).
+    #[test]
+    fn wide_mid_circuit_sample_tasks_are_refused_up_front() {
+        use crate::engine::{Gate, MeasureParams};
+        let mut task = terminal_sample_task(None);
+        task.circuit = vec![
+            Gate::H(0),
+            Gate::MEASURE(MeasureParams { qubit: 0, cbit: 0 }),
+            Gate::RESET(0),
+            Gate::MEASURE(MeasureParams { qubit: 0, cbit: 1 }),
+        ];
+        task.qubit_count = MAX_TRAJECTORY_QUBITS + 1;
+        let measures = crate::mid_circuit::collect_measures(&task.circuit);
+        let err = validate_sample_task(&task, &measures).expect_err("refused");
+        assert!(err.contains("mid-circuit semantics"), "{err}");
     }
     use super::committed_measurement_spec_hash;
 
