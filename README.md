@@ -111,8 +111,10 @@ each slice. It selects the FRI query ladder for leaf prove/verify and is bound i
 public inputs when non-empty. Empty or absent uses the engine default (40 queries). See
 [wqc-docs `spec/zk-STARK.md` §5.1](https://github.com/world-qc/wqc-docs/blob/main/spec/zk-STARK.md).
 
-**`noise_model`**: optional depolarizing / readout noise applied during mid-circuit
-trajectory sampling only. Noise is **not bound into the STARK**; a noisy run downgrades
+**`noise_model`**: optional depolarizing / readout noise for `sample_counts`, drawn per
+shot: a noisy circuit is sampled one shot at a time on the dense state (at most 20 qubits),
+whether it measures mid-circuit or only at the end. A model with neither field set is no
+noise. Noise is **not bound into the STARK**; a noisy run downgrades
 distribution binding to unbound. Treat as simulation/research, not verifiable production.
 See [circuit-payload.md §6](https://github.com/world-qc/wqc-docs/blob/main/spec/circuit-payload.md).
 

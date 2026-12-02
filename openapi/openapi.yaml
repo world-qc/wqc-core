@@ -242,9 +242,12 @@ paths:
       tags: [Discovery]
       summary: Supported gate names
       description: |
-        Names come from the `Gate` enum, uppercased. `wqc-node` maps this list
-        to its `supported_features` bitmask at startup and skips task
-        announcements it cannot execute.
+        Names come from the `Gate` enum, uppercased, followed by executor
+        capabilities: `NOISY_TERMINAL_SAMPLES` (a noisy `sample_counts`
+        circuit that measures only at the end is sampled with its noise) and
+        `NETWORK_GATE_SPLIT` (network trees may take a CNOT or CZ as halves).
+        `wqc-node` maps this list to its `supported_features` bitmask at
+        startup and skips task announcements it cannot execute.
       operationId: getSupportedGates
       responses:
         "200":
@@ -462,9 +465,11 @@ components:
     NoiseModel:
       type: object
       description: |
-        Optional trajectory-sampling noise (mid-circuit `sample_counts`
-        only). **Not STARK-bound** — a noisy run downgrades
-        `distribution_proof` to unbound.
+        Optional `sample_counts` noise, drawn per shot: a noisy circuit is
+        sampled one shot at a time on the dense state (`qubit_count` at most
+        20), whether it measures mid-circuit or only at the end. A model with
+        neither field set is no noise. **Not STARK-bound** — a noisy run
+        downgrades `distribution_proof` to unbound.
       properties:
         depolarizing_p:
           type: number

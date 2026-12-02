@@ -223,16 +223,64 @@ pub fn sample_mid_circuit_measurements_with_trace(
     seed: u64,
     noise: Option<&NoiseModel>,
 ) -> Result<(SampleResult, TrajectoryTrace), EngineError> {
-    if qubit_count > 20 {
-        return Err(EngineError::ExecutionFailed(
-            "mid-circuit trajectory sampling requires qubit_count <= 20".into(),
-        ));
+    let (sample, traces) = sample_shots(
+        gates,
+        qubit_count,
+        classical_bit_count,
+        shots,
+        seed,
+        noise,
+        true,
+    )?;
+    Ok((sample, TrajectoryTrace { shots, traces }))
+}
+
+/// Samples like [`sample_mid_circuit_measurements_with_trace`], shot for shot
+/// the same counts, but keeps no trace: a noisy run's trace is not proved, and
+/// each shot's pre-measure state vectors (2^qubits × 16 bytes per MEASURE)
+/// would only be held to be dropped.
+pub fn sample_measurements_untraced(
+    gates: &[Gate],
+    qubit_count: usize,
+    classical_bit_count: usize,
+    shots: u64,
+    seed: u64,
+    noise: Option<&NoiseModel>,
+) -> Result<SampleResult, EngineError> {
+    let (sample, _) = sample_shots(
+        gates,
+        qubit_count,
+        classical_bit_count,
+        shots,
+        seed,
+        noise,
+        false,
+    )?;
+    Ok(sample)
+}
+
+/// The most qubits the dense per-shot sampler takes.
+pub const MAX_TRAJECTORY_QUBITS: usize = 20;
+
+fn sample_shots(
+    gates: &[Gate],
+    qubit_count: usize,
+    classical_bit_count: usize,
+    shots: u64,
+    seed: u64,
+    noise: Option<&NoiseModel>,
+    keep_traces: bool,
+) -> Result<(SampleResult, Vec<TrajectoryShotTrace>), EngineError> {
+    if qubit_count > MAX_TRAJECTORY_QUBITS {
+        return Err(EngineError::ExecutionFailed(format!(
+            "per-shot sampling requires qubit_count <= {MAX_TRAJECTORY_QUBITS}"
+        )));
     }
 
     validate_phase_c_sample_circuit(gates, classical_bit_count)?;
 
     let mut counts = std::collections::BTreeMap::new();
-    let mut traces = Vec::with_capacity(shots as usize);
+    let mut traces = Vec::with_capacity(if keep_traces { shots as usize } else { 0 });
     for shot in 0..shots {
         // A client that has gone stops the trajectory at the next shot.
         crate::cancel::check()?;
@@ -244,15 +292,15 @@ pub fn sample_mid_circuit_measurements_with_trace(
             shot,
             shot_seed,
             noise,
+            keep_traces,
         )?;
         *counts.entry(trace.final_outcome.clone()).or_insert(0) += 1;
-        traces.push(trace);
+        if keep_traces {
+            traces.push(trace);
+        }
     }
 
-    Ok((
-        SampleResult { counts, shots },
-        TrajectoryTrace { shots, traces },
-    ))
+    Ok((SampleResult { counts, shots }, traces))
 }
 
 /// Separates a shot's RESET draws from its MEASURE draws ("RESETRNG").
@@ -265,6 +313,7 @@ fn simulate_one_shot_with_trace(
     shot_index: u64,
     seed: u64,
     noise: Option<&NoiseModel>,
+    keep_statevectors: bool,
 ) -> Result<TrajectoryShotTrace, EngineError> {
     let mut state = DenseTnState::try_new(qubit_count)?;
     let mut classical = vec![0u8; classical_bit_count];
@@ -298,15 +347,17 @@ fn simulate_one_shot_with_trace(
                 }
                 collapse_z(&mut state, spec.qubit, outcome);
                 classical[spec.cbit] = outcome;
-                measures.push(TrajectoryMeasureEvent {
-                    gate_index,
-                    qubit: spec.qubit,
-                    cbit: spec.cbit,
-                    p0,
-                    p1,
-                    outcome,
-                    pre_measure_statevector,
-                });
+                if keep_statevectors {
+                    measures.push(TrajectoryMeasureEvent {
+                        gate_index,
+                        qubit: spec.qubit,
+                        cbit: spec.cbit,
+                        p0,
+                        p1,
+                        outcome,
+                        pre_measure_statevector,
+                    });
+                }
             }
             Gate::RESET(q) => reset_qubit(&mut state, *q, &mut reset_rng),
             Gate::IF(params) => {
@@ -413,6 +464,34 @@ fn normalize_dense(state: &mut DenseTnState) {
 
 #[cfg(test)]
 mod tests {
+
+    // The untraced sampler draws the same counts as the traced one: a noisy
+    // run keeps no trace, and its votes still agree with a run that does.
+    #[test]
+    fn untraced_counts_match_the_traced_ones() {
+        use crate::engine::{Gate, MeasureParams};
+        let gates = vec![
+            Gate::H(0),
+            Gate::CNOT(0, 1),
+            Gate::MEASURE(MeasureParams { qubit: 0, cbit: 0 }),
+            Gate::RESET(0),
+            Gate::H(0),
+            Gate::MEASURE(MeasureParams { qubit: 0, cbit: 1 }),
+            Gate::MEASURE(MeasureParams { qubit: 1, cbit: 2 }),
+        ];
+        let noise = NoiseModel {
+            depolarizing_p: Some(0.2),
+            readout_error: Some(0.1),
+        };
+        for n in [None, Some(&noise)] {
+            let (traced, trace) =
+                sample_mid_circuit_measurements_with_trace(&gates, 2, 3, 300, 99, n).unwrap();
+            let untraced = sample_measurements_untraced(&gates, 2, 3, 300, 99, n).unwrap();
+            assert_eq!(traced.counts, untraced.counts);
+            assert_eq!(trace.traces.len(), 300);
+        }
+    }
+
     use super::*;
     use crate::engine::{Gate, IfParams};
 
@@ -440,7 +519,7 @@ mod tests {
         let (guard, flag) = crate::cancel::OnDrop::new();
         drop(guard);
         let Err(err) = crate::cancel::run(flag, || {
-            simulate_one_shot_with_trace(&gates, 1, 1, 0, 7, None)
+            simulate_one_shot_with_trace(&gates, 1, 1, 0, 7, None, true)
         }) else {
             panic!("a cancelled shot finished");
         };

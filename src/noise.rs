@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::engine::Gate;
 use crate::tn::dense::DenseTnState;
 
-/// Optional simulator noise applied during mid-circuit trajectory sampling only.
+/// Optional simulator noise, drawn per shot while sampling sample_counts: a
+/// noisy circuit is sampled one shot at a time, whether it measures mid-circuit
+/// or only at the end.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct NoiseModel {
     /// Single-qubit depolarizing probability after each 1-qubit gate (0..1).
