@@ -83,7 +83,9 @@ pub struct ComputeTask {
     /// Named Pauli observables for `expectation` mode.
     #[serde(default)]
     pub observables: Vec<ObservableSpec>,
-    /// Optional noise model for trajectory sampling (Phase C3; not STARK-bound).
+    /// Optional noise model for sample_counts, drawn per shot (Phase C3; not
+    /// STARK-bound). A noisy circuit is sampled one shot at a time, so it is
+    /// limited to the trajectory sampler's 20 qubits.
     #[serde(default)]
     pub noise_model: Option<NoiseModel>,
     /// Orchestrator security tier (`low|normal|high|ultra`); empty → FRI default (40).
@@ -262,6 +264,9 @@ fn reject_reset_and_if(circuit: &[crate::engine::Gate], mode: &str) -> Result<()
     Ok(())
 }
 
+/// The trajectory sampler's limit (`sample_mid_circuit_measurements_with_trace`).
+const MAX_TRAJECTORY_QUBITS: usize = 20;
+
 fn validate_sample_task(
     task: &ComputeTask,
     measures: &[crate::engine::MeasureParams],
@@ -301,6 +306,13 @@ fn validate_sample_task(
             if !(0.0..=1.0).contains(&p) {
                 return Err("readout_error must be in [0, 1]".into());
             }
+        }
+        // Noise is sampled one shot at a time on the dense state.
+        if noise.is_active() && task.qubit_count > MAX_TRAJECTORY_QUBITS {
+            return Err(format!(
+                "sample_counts with noise requires qubit_count <= {MAX_TRAJECTORY_QUBITS} (got {})",
+                task.qubit_count
+            ));
         }
     }
 
@@ -509,25 +521,26 @@ fn compute(mut task: ComputeTask) -> Result<ComputeResponse, (StatusCode, String
         None
     };
 
+    // A noise model with nothing set is no noise, as the orchestrator reads it.
+    let noise = task.noise_model.as_ref().filter(|n| n.is_active());
     let (sample_result, mid_circuit_trace) = if task.output_mode == OutputMode::SampleCounts {
         let classical_bit_count = task.classical_bit_count.unwrap_or(0);
         let shots = task.shots.unwrap_or(0);
         let seed = task.sample_seed.unwrap_or(0);
-        if uses_mid_circuit_semantics(&task.circuit) {
+        // Noise is drawn per shot, so a noisy circuit is sampled one shot at
+        // a time even when it only measures at the end.
+        if uses_mid_circuit_semantics(&task.circuit) || noise.is_some() {
             let (sample, trace) = sample_mid_circuit_measurements_with_trace(
                 &task.circuit,
                 task.qubit_count,
                 classical_bit_count,
                 shots,
                 seed,
-                task.noise_model.as_ref(),
+                noise,
             )
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            let bound_trace = if task.noise_model.is_none() {
-                Some(trace)
-            } else {
-                None
-            };
+            // Noise is not bound: its trace is not proved.
+            let bound_trace = if noise.is_none() { Some(trace) } else { None };
             (Some(sample), bound_trace)
         } else {
             let (_, terminal_measures) = split_unitary_and_measures(&task.circuit)
@@ -578,7 +591,7 @@ fn compute(mut task: ComputeTask) -> Result<ComputeResponse, (StatusCode, String
     let prove_start = std::time::Instant::now();
     let mut distribution_segment = if task.output_mode == OutputMode::SampleCounts
         && !uses_mid_circuit_semantics(&task.circuit)
-        && task.noise_model.is_none()
+        && noise.is_none()
     {
         let classical_bit_count = task.classical_bit_count.unwrap_or(0);
         let shots = task.shots.unwrap_or(0);
@@ -841,6 +854,113 @@ pub async fn get_system_info() -> Json<SystemInfo> {
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        compute, validate_sample_task, ComputeResponse, ComputeTask, NoiseModel,
+        MAX_TRAJECTORY_QUBITS,
+    };
+
+    fn terminal_sample_task(noise: Option<serde_json::Value>) -> ComputeTask {
+        use crate::engine::{Gate, MeasureParams};
+        // X on qubit 0, then measure it: without noise every shot reads 1.
+        let circuit = vec![
+            Gate::X(0),
+            Gate::H(1),
+            Gate::MEASURE(MeasureParams { qubit: 0, cbit: 0 }),
+            Gate::MEASURE(MeasureParams { qubit: 1, cbit: 1 }),
+        ];
+        let mut task = serde_json::json!({
+            "task_id": "noise-fixture",
+            "circuit_id": "circuit-fixture",
+            "node_id": "node-fixture",
+            "qubit_count": 2,
+            "original_qubit_count": 2,
+            "slice_id": "0",
+            "slice_assignments": [],
+            "circuit": circuit,
+            "output_mode": "sample_counts",
+            "classical_bit_count": 2,
+            "shots": 200,
+            "sample_seed": 0x5EEDu64,
+            "security_level": "low",
+        });
+        if let Some(noise) = noise {
+            task["noise_model"] = noise;
+        }
+        serde_json::from_value(task).expect("task")
+    }
+
+    fn qubit0_ones(response: &ComputeResponse) -> u64 {
+        let counts = &response.sample_result.as_ref().expect("counts").counts;
+        counts
+            .iter()
+            .filter(|(k, _)| k.ends_with('1'))
+            .map(|(_, n)| *n)
+            .sum()
+    }
+
+    // A circuit that measures only at the end is sampled with its noise: a
+    // readout error of 1 flips every shot of qubit 0.
+    #[test]
+    fn terminal_samples_carry_their_noise() {
+        let clean = compute(terminal_sample_task(None)).expect("clean");
+        let flipped = compute(terminal_sample_task(Some(
+            serde_json::json!({"readout_error": 1.0}),
+        )))
+        .expect("noisy");
+        assert_eq!(qubit0_ones(&clean), 200);
+        assert_eq!(qubit0_ones(&flipped), 0);
+        assert_eq!(flipped.sample_result.as_ref().unwrap().shots, 200);
+    }
+
+    // Two nodes given the same seed and noise return the same counts, so
+    // their votes agree.
+    #[test]
+    fn noisy_terminal_samples_follow_the_seed() {
+        let noise = serde_json::json!({"depolarizing_p": 0.3, "readout_error": 0.1});
+        let a = compute(terminal_sample_task(Some(noise.clone()))).expect("a");
+        let b = compute(terminal_sample_task(Some(noise))).expect("b");
+        let (ca, cb) = (a.sample_result.unwrap(), b.sample_result.unwrap());
+        assert_eq!(ca.counts, cb.counts);
+        // The noise is drawn: qubit 0 no longer reads 1 every shot.
+        let ones: u64 = ca
+            .counts
+            .iter()
+            .filter(|(k, _)| k.ends_with('1'))
+            .map(|(_, n)| *n)
+            .sum();
+        assert!(ones < 200, "{ones}");
+    }
+
+    // A noise model with nothing set is no noise: the counts are the clean
+    // ones and their distribution is still proved.
+    #[test]
+    fn an_empty_noise_model_is_no_noise() {
+        let clean = compute(terminal_sample_task(None)).expect("clean");
+        let empty = compute(terminal_sample_task(Some(serde_json::json!({})))).expect("empty");
+        assert_eq!(
+            clean.sample_result.as_ref().unwrap().counts,
+            empty.sample_result.as_ref().unwrap().counts
+        );
+        let bound = |r: &ComputeResponse| {
+            let status = r.distribution_proof.as_ref().expect("status");
+            (status.bound, status.scheme)
+        };
+        assert!(bound(&clean).0, "the clean distribution is bound");
+        assert_eq!(bound(&clean), bound(&empty));
+    }
+
+    // Noise is sampled on the dense state, so a noisy task over its qubits is
+    // refused before it is computed.
+    #[test]
+    fn noisy_sample_tasks_are_limited_to_the_trajectory_qubits() {
+        let mut task = terminal_sample_task(Some(serde_json::json!({"readout_error": 0.1})));
+        task.qubit_count = MAX_TRAJECTORY_QUBITS + 1;
+        let measures = crate::mid_circuit::collect_measures(&task.circuit);
+        let err = validate_sample_task(&task, &measures).expect_err("refused");
+        assert!(err.contains("qubit_count <= 20"), "{err}");
+        task.noise_model = Some(NoiseModel::default());
+        assert!(validate_sample_task(&task, &measures).is_ok());
+    }
     use super::committed_measurement_spec_hash;
 
     /// A tail without `sv_leaf_rows` is refused rather than run as v1 over the whole circuit.
