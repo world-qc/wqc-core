@@ -242,9 +242,12 @@ paths:
       tags: [Discovery]
       summary: Supported gate names
       description: |
-        Names come from the `Gate` enum, uppercased. `wqc-node` maps this list
-        to its `supported_features` bitmask at startup and skips task
-        announcements it cannot execute.
+        Names come from the `Gate` enum, uppercased, followed by executor
+        capabilities: `NOISY_TERMINAL_SAMPLES` (a noisy `sample_counts`
+        circuit that measures only at the end is sampled with its noise) and
+        `NETWORK_GATE_SPLIT` (network trees may take a CNOT or CZ as halves).
+        `wqc-node` maps this list to its `supported_features` bitmask at
+        startup and skips task announcements it cannot execute.
       operationId: getSupportedGates
       responses:
         "200":

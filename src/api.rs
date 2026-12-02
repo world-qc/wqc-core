@@ -807,10 +807,17 @@ pub async fn handle_leaf_pcs(
 /// or CZ as `control` and `target` halves.
 pub const NETWORK_GATE_SPLIT: &str = "NETWORK_GATE_SPLIT";
 
+/// Executor capability listed with the gates: a noisy `sample_counts` circuit
+/// that measures only at the end is sampled with its noise, one shot at a
+/// time. A core without it returns noiseless counts for such a circuit, so its
+/// votes and this core's disagree.
+pub const NOISY_TERMINAL_SAMPLES: &str = "NOISY_TERMINAL_SAMPLES";
+
 /// Returns supported gates for orchestrator discovery, then capabilities.
 pub async fn get_supported_gates() -> Json<Vec<String>> {
     use strum::IntoEnumIterator;
     let mut gates: Vec<String> = crate::engine::Gate::iter().map(|g| g.to_string()).collect();
+    gates.push(NOISY_TERMINAL_SAMPLES.to_string());
     gates.push(NETWORK_GATE_SPLIT.to_string());
     Json(gates)
 }
@@ -1029,6 +1036,10 @@ mod tests {
     async fn gates_list_the_split_capability_last() {
         let axum::Json(gates) = super::get_supported_gates().await;
         assert!(gates.iter().any(|g| g == "CNOT"), "{gates:?}");
+        assert!(
+            gates.iter().any(|g| g == super::NOISY_TERMINAL_SAMPLES),
+            "{gates:?}"
+        );
         assert_eq!(
             gates.last().map(String::as_str),
             Some(super::NETWORK_GATE_SPLIT)
