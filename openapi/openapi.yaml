@@ -1,10 +1,14 @@
 openapi: 3.0.3
 info:
   title: WQC Core Compute HTTP API
-  version: 0.1.0
+  version: 0.2.0
   description: |
     Internal HTTP JSON API of the `wqc-core` prover process. This file is the
     source of truth for request and response shapes.
+
+    **Version:** `info.version` counts changes to this contract on its own,
+    apart from any release: a minor bump when a request or response field,
+    route or status changes, a patch bump when only the descriptions do.
 
     **Audience:** `wqc-node` (and local tooling) on the same host. This is not
     a public API — there is no auth layer and CORS is permissive
