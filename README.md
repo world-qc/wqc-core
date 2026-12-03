@@ -19,6 +19,10 @@ In production, **[`wqc-node`](https://github.com/world-qc/wqc-node)** on the sam
 starts this process and calls its HTTP API for each slice. Direct `/compute` access is
 for local development, integration tests, and debugging — not for end-user clients.
 
+This crate is not released on its own, and its crate version is not maintained.
+It ships inside the [`wqc-miner`](https://github.com/world-qc/wqc-miner) release,
+whose notes name the `wqc-core` commit each build used.
+
 Swarm slice delivery (orchestrator split → libp2p dispatch → one core instance per slice)
 is described in [wqc-docs `spec/architecture-current.md` §3](https://github.com/world-qc/wqc-docs/blob/main/spec/architecture-current.md#3-task-lifecycle)
 (cut, dispatch, compute). MPI-style in-core state sharding is not a whitepaper goal.
@@ -67,10 +71,9 @@ On Windows, `WQC_CONNECTION_MODE=uds` is unsupported; the process falls back to 
 response JSON. A rendered reference is published at
 <https://world-qc.github.io/wqc-docs/core/>. The table below is an index only.
 
-The crate version and the spec's `info.version` follow the
-[`wqc-miner`](https://github.com/world-qc/wqc-miner) release that ships this
-build: release `v0.12.2` ships `wqc-core` `0.12.2`. The miner's release
-workflow refuses a tag that differs from either.
+The spec's `info.version` counts changes to this contract on its own: bump the
+minor version when a request or response field, route or status changes, and the
+patch version when only the descriptions do. Bump it in the same PR.
 
 | Method | Path | Description |
 |--------|------|-------------|
