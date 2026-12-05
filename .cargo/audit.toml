@@ -1,0 +1,5 @@
+# cargo audit settings; see .github/workflows/audit.yml.
+
+[advisories]
+ignore = [
+]
