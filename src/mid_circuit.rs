@@ -99,6 +99,7 @@ pub fn extract_unitary_gates_for_proof(gates: &[Gate]) -> Vec<Gate> {
 /// Phase C circuit validation for `sample_counts`.
 pub fn validate_phase_c_sample_circuit(
     gates: &[Gate],
+    qubit_count: usize,
     classical_bit_count: usize,
 ) -> Result<Vec<MeasureParams>, EngineError> {
     if classical_bit_count == 0 {
@@ -107,10 +108,20 @@ pub fn validate_phase_c_sample_circuit(
         ));
     }
 
-    let mut measured_qubits = vec![false; 64]; // resized per qubit check
+    // Qubits measured and not reset since; sized by the circuit, not by qubit_count.
+    let mut measured_qubits = std::collections::HashSet::new();
     let mut measures = Vec::new();
 
     for (i, gate) in gates.iter().enumerate() {
+        if let Some(index) = gate_qubit_operands(gate)
+            .into_iter()
+            .find(|&q| q >= qubit_count)
+        {
+            return Err(EngineError::QubitIndexOutOfBounds {
+                index,
+                limit: qubit_count,
+            });
+        }
         match gate {
             Gate::MEASURE(spec) => {
                 if spec.cbit >= classical_bit_count {
@@ -119,17 +130,11 @@ pub fn validate_phase_c_sample_circuit(
                         spec.cbit
                     )));
                 }
-                if spec.qubit >= measured_qubits.len() {
-                    measured_qubits.resize(spec.qubit + 1, false);
-                }
-                measured_qubits[spec.qubit] = true;
+                measured_qubits.insert(spec.qubit);
                 measures.push(spec.clone());
             }
             Gate::RESET(q) => {
-                if *q >= measured_qubits.len() {
-                    measured_qubits.resize(*q + 1, false);
-                }
-                measured_qubits[*q] = false;
+                measured_qubits.remove(q);
             }
             Gate::IF(params) => {
                 if params.cbit >= classical_bit_count {
@@ -163,10 +168,10 @@ pub fn validate_phase_c_sample_circuit(
 fn ensure_gate_avoids_measured(
     gate_index: usize,
     gate: &Gate,
-    measured_qubits: &[bool],
+    measured_qubits: &std::collections::HashSet<usize>,
 ) -> Result<(), EngineError> {
     for q in gate_qubit_operands(gate) {
-        if q < measured_qubits.len() && measured_qubits[q] {
+        if measured_qubits.contains(&q) {
             return Err(EngineError::ExecutionFailed(format!(
                 "gate {gate_index} operates on measured qubit {q} without intervening RESET"
             )));
@@ -277,7 +282,7 @@ fn sample_shots(
         )));
     }
 
-    validate_phase_c_sample_circuit(gates, classical_bit_count)?;
+    validate_phase_c_sample_circuit(gates, qubit_count, classical_bit_count)?;
 
     let mut counts = std::collections::BTreeMap::new();
     let mut traces = Vec::with_capacity(if keep_traces { shots as usize } else { 0 });
@@ -817,7 +822,48 @@ mod tests {
             Gate::H(0),
             Gate::MEASURE(MeasureParams { qubit: 0, cbit: 0 }),
         ];
-        assert!(validate_phase_c_sample_circuit(&gates, 1).is_ok());
+        assert!(validate_phase_c_sample_circuit(&gates, 1, 1).is_ok());
+    }
+
+    // A qubit past qubit_count does not exist: measuring it must fail, as on
+    // the terminal path, and not read 0 nor size a table by the index.
+    #[test]
+    fn a_measure_or_reset_past_the_register_is_rejected() {
+        let past = |q: usize| {
+            vec![
+                Gate::H(0),
+                Gate::RESET(1),
+                Gate::MEASURE(MeasureParams { qubit: q, cbit: 0 }),
+            ]
+        };
+        let reset_past = vec![
+            Gate::RESET(7),
+            Gate::MEASURE(MeasureParams { qubit: 0, cbit: 0 }),
+        ];
+        // A unitary gate past the register is refused the same way.
+        let unitary_past = vec![
+            Gate::H(5),
+            Gate::MEASURE(MeasureParams { qubit: 0, cbit: 0 }),
+        ];
+        for gates in [past(2), past(5), past(usize::MAX), reset_past, unitary_past] {
+            let err = sample_mid_circuit_measurements(&gates, 2, 1, 10, 1, None)
+                .expect_err("out of range");
+            assert!(
+                matches!(err, EngineError::QubitIndexOutOfBounds { limit: 2, .. }),
+                "{err}"
+            );
+        }
+    }
+
+    // The validator runs before any qubit_count limit, so it must not size
+    // anything by an unchecked qubit_count.
+    #[test]
+    fn validation_allocates_nothing_by_qubit_count() {
+        let gates = vec![
+            Gate::H(0),
+            Gate::MEASURE(MeasureParams { qubit: 0, cbit: 0 }),
+        ];
+        assert!(validate_phase_c_sample_circuit(&gates, usize::MAX, 1).is_ok());
     }
 
     #[test]
@@ -826,7 +872,7 @@ mod tests {
             Gate::MEASURE(MeasureParams { qubit: 0, cbit: 0 }),
             Gate::H(0),
         ];
-        let err = validate_phase_c_sample_circuit(&gates, 1)
+        let err = validate_phase_c_sample_circuit(&gates, 1, 1)
             .unwrap_err()
             .to_string();
         assert!(err.contains("measured qubit"));
