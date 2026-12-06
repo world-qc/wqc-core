@@ -1074,6 +1074,9 @@ mod tests {
                 "task_id": "o", "circuit_id": "c", "qubit_count": n, "original_qubit_count": n,
                 "slice_id": "0", "slice_assignments": [], "output_mode": "expectation",
                 "observables": obs, "circuit": circuit,
+                // The orchestrator sends v1 expectation with a noise model,
+                // often an empty one, and a site order.
+                "noise_model": {},
             });
             if let Some(order) = &order {
                 task["mps_site_order"] = serde_json::json!(order);

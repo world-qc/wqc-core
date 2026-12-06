@@ -89,7 +89,9 @@ fn remap_gate(gate: &Gate, logical_to_site: &[usize]) -> Result<Gate, EngineErro
     })
 }
 
-/// Remap Pauli labels so character `i` acts on the site that holds logical qubit `i`.
+/// Remap Pauli labels from logical qubits to MPS sites. The rightmost character
+/// is qubit 0 (circuit-payload §7) in both coordinates; each character moves to
+/// the site that holds the qubit it names.
 pub fn remap_observables(
     observables: &[ObservableSpec],
     logical_to_site: &[usize],
