@@ -89,7 +89,9 @@ fn remap_gate(gate: &Gate, logical_to_site: &[usize]) -> Result<Gate, EngineErro
     })
 }
 
-/// Remap Pauli labels so character `i` acts on the site that holds logical qubit `i`.
+/// Remap Pauli labels from logical qubits to MPS sites. The rightmost character
+/// is qubit 0 (circuit-payload §7) in both coordinates; each character moves to
+/// the site that holds the qubit it names.
 pub fn remap_observables(
     observables: &[ObservableSpec],
     logical_to_site: &[usize],
@@ -129,10 +131,12 @@ fn remap_pauli_label(
             chars.len()
         )));
     }
+    // The rightmost character is qubit 0 (circuit-payload §7): logical q sits
+    // at index n-1-q, and its site at index n-1-site.
     let mut out = vec!['I'; n];
-    for (logical, ch) in chars.into_iter().enumerate() {
+    for (logical, ch) in chars.into_iter().rev().enumerate() {
         let site = map_q(logical_to_site, logical)?;
-        out[site] = ch;
+        out[n - 1 - site] = ch;
     }
     Ok(out.into_iter().collect())
 }
@@ -176,5 +180,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(obs[0].terms[0].label, "IZ");
+    }
+
+    // A label's rightmost character is qubit 0 (circuit-payload §7), in
+    // logical and in site coordinates. Reversal is its own inverse on both
+    // the order and the string, so it cannot tell a misread label apart.
+    #[test]
+    fn remap_pauli_label_moves_each_qubit_to_its_site() {
+        // site_order[site] = logical: logical 0 → site 2, 1 → 0, 2 → 1.
+        let inv = logical_to_site_map(&[1, 2, 0]);
+        let n = 3;
+        for (label, want) in [
+            ("IIZ", "ZII"),
+            ("IXI", "IIX"),
+            ("YII", "IYI"),
+            ("YXZ", "ZYX"),
+        ] {
+            assert_eq!(remap_pauli_label(label, &inv, n).unwrap(), want, "{label}");
+        }
     }
 }

@@ -1047,6 +1047,54 @@ mod tests {
         }
     }
 
+    /// An MPS site order only changes the order the sweep walks: each
+    /// observable still reads the qubit its label names.
+    #[test]
+    fn a_site_order_leaves_each_observable_on_its_qubit() {
+        // Qubit 3 is |1⟩, the rest |+⟩ entangled through qubit 0.
+        let g = |t: &str, p: serde_json::Value| serde_json::json!({"type": t, "params": p});
+        let circuit = [
+            g("H", 0.into()),
+            g("CNOT", serde_json::json!([0, 1])),
+            g("CNOT", serde_json::json!([0, 2])),
+            g("X", 3.into()),
+        ];
+        let n = 4;
+        let obs: Vec<_> = (0..n)
+            .map(|q| {
+                let label: String = (0..n)
+                    .map(|i| if n - 1 - i == q { 'Z' } else { 'I' })
+                    .collect();
+                serde_json::json!({"id": format!("z{q}"),
+                    "terms": [{"label": label, "coeff": {"real": 1.0, "imag": 0.0}}]})
+            })
+            .collect();
+        for order in [None, Some(vec![1, 2, 0, 3]), Some(vec![3, 0, 2, 1])] {
+            let mut task = serde_json::json!({
+                "task_id": "o", "circuit_id": "c", "qubit_count": n, "original_qubit_count": n,
+                "slice_id": "0", "slice_assignments": [], "output_mode": "expectation",
+                "observables": obs, "circuit": circuit,
+                // The orchestrator sends v1 expectation with a noise model,
+                // often an empty one, and a site order.
+                "noise_model": {},
+            });
+            if let Some(order) = &order {
+                task["mps_site_order"] = serde_json::json!(order);
+            }
+            let task: super::ComputeTask = serde_json::from_value(task).expect("task");
+            let values = super::compute(task)
+                .expect("computed")
+                .expectation_result
+                .expect("expectation")
+                .values;
+            for q in 0..n {
+                let want = if q == 3 { -1.0 } else { 0.0 };
+                let got = values[&format!("z{q}")].real;
+                assert!((got - want).abs() < 1e-9, "order {order:?} z{q} = {got}");
+            }
+        }
+    }
+
     #[test]
     fn committed_measurement_spec_hash_stays_logical_when_site_order_moves_measures() {
         let circuit = vec![
