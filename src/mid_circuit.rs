@@ -337,16 +337,19 @@ fn simulate_one_shot_with_trace(
                 let canonical = canonicalize_terminal_statevector(&pre_measure_statevector);
                 let (p0, p1) = z_marginal_from_statevector(&canonical, spec.qubit, qubit_count)
                     .unwrap_or_else(|| z_marginal(&state, spec.qubit));
-                let mut outcome = if rng.gen::<f64>() < p0 / (p0 + p1).max(1e-30) {
+                let outcome = if rng.gen::<f64>() < p0 / (p0 + p1).max(1e-30) {
                     0
                 } else {
                     1
                 };
-                if let Some(noise) = noise {
-                    outcome = noise.apply_readout(outcome, &mut rng);
-                }
+                // The qubit collapses onto what it measured. A readout error
+                // (circuit-payload §6) flips only the recorded bit, which IF
+                // and the counts read; the trace keeps the measured outcome.
                 collapse_z(&mut state, spec.qubit, outcome);
-                classical[spec.cbit] = outcome;
+                classical[spec.cbit] = match noise {
+                    Some(noise) => noise.apply_readout(outcome, &mut rng),
+                    None => outcome,
+                };
                 if keep_statevectors {
                     measures.push(TrajectoryMeasureEvent {
                         gate_index,
@@ -494,6 +497,58 @@ mod tests {
 
     use super::*;
     use crate::engine::{Gate, IfParams};
+
+    fn readout(p: f64) -> NoiseModel {
+        NoiseModel {
+            depolarizing_p: None,
+            readout_error: Some(p),
+        }
+    }
+
+    fn measure(qubit: usize, cbit: usize) -> Gate {
+        Gate::MEASURE(crate::engine::MeasureParams { qubit, cbit })
+    }
+
+    // A readout error flips the recorded bit, not the qubit (circuit-payload
+    // §6). A Bell pair reads 00 or 11; flipping both records keeps them equal.
+    #[test]
+    fn a_readout_error_leaves_the_measured_correlation() {
+        let gates = vec![Gate::H(0), Gate::CNOT(0, 1), measure(0, 0), measure(1, 1)];
+        let (sample, _) =
+            sample_mid_circuit_measurements_with_trace(&gates, 2, 2, 200, 5, Some(&readout(1.0)))
+                .unwrap();
+        for key in sample.counts.keys() {
+            assert!(key == "00" || key == "11", "{:?}", sample.counts);
+        }
+    }
+
+    // A flip onto an outcome of probability 0 must not project the state onto
+    // nothing: the next qubit is still |0⟩ and reads 1 only through its own flip.
+    #[test]
+    fn a_readout_flip_to_an_impossible_outcome_keeps_the_state() {
+        let gates = vec![measure(0, 0), measure(1, 1)];
+        let (sample, _) =
+            sample_mid_circuit_measurements_with_trace(&gates, 2, 2, 100, 5, Some(&readout(1.0)))
+                .unwrap();
+        assert_eq!(sample.counts.get("11"), Some(&100), "{:?}", sample.counts);
+    }
+
+    // Each record flips on its own: on a Bell pair with p = 0.1 the two bits
+    // disagree with probability 2·0.1·0.9 = 0.18.
+    #[test]
+    fn readout_errors_on_a_bell_pair_disagree_at_the_expected_rate() {
+        let shots = 20_000u64;
+        let gates = vec![Gate::H(0), Gate::CNOT(0, 1), measure(0, 0), measure(1, 1)];
+        let sample =
+            sample_measurements_untraced(&gates, 2, 2, shots, 11, Some(&readout(0.1))).unwrap();
+        let differ: u64 = ["01", "10"]
+            .iter()
+            .map(|k| sample.counts.get(*k).copied().unwrap_or(0))
+            .sum();
+        let rate = differ as f64 / shots as f64;
+        let sigma = (0.18 * 0.82 / shots as f64).sqrt();
+        assert!((rate - 0.18).abs() < 5.0 * sigma, "rate {rate}");
+    }
 
     #[test]
     fn a_cancelled_trajectory_stops() {
