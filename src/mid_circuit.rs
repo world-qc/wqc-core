@@ -527,10 +527,16 @@ mod tests {
     #[test]
     fn a_readout_flip_to_an_impossible_outcome_keeps_the_state() {
         let gates = vec![measure(0, 0), measure(1, 1)];
-        let (sample, _) =
+        let (sample, trace) =
             sample_mid_circuit_measurements_with_trace(&gates, 2, 2, 100, 5, Some(&readout(1.0)))
                 .unwrap();
         assert_eq!(sample.counts.get("11"), Some(&100), "{:?}", sample.counts);
+        // The trace keeps what was measured, which the trajectory proof
+        // checks against p0/p1, not the flipped record.
+        for shot in &trace.traces {
+            assert_eq!(shot.measures.len(), 2);
+            assert!(shot.measures.iter().all(|m| m.outcome == 0));
+        }
     }
 
     // Each record flips on its own: on a Bell pair with p = 0.1 the two bits
