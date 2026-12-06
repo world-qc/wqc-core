@@ -280,7 +280,7 @@ fn validate_sample_task(
         return Err("classical_bit_count must be > 0".into());
     }
 
-    validate_phase_c_sample_circuit(&task.circuit, classical_bit_count)
+    validate_phase_c_sample_circuit(&task.circuit, task.qubit_count, classical_bit_count)
         .map_err(|e| e.to_string())?;
 
     let shots = task
