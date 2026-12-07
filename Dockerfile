@@ -57,9 +57,16 @@ RUN set -eux; \
       rm -f target/release/deps/wqc_core*; \
     fi
 
+COPY wqc-core/build.rs ./
 COPY wqc-core/src ./src
 COPY wqc-stark-engine/wqc-stark-core /build/wqc-stark-engine/wqc-stark-core
 COPY wqc-stark-engine/wqc-sv-stark /build/wqc-stark-engine/wqc-sv-stark
+
+# The commits /sysinfo reports as core_build (build.rs): the context has no
+# .git, so the builder passes them (world-qc-docker push-ar.sh). Declared
+# here so that a new commit does not rebuild the dependencies above.
+ARG WQC_CORE_GIT_SHA
+ARG WQC_STARK_ENGINE_GIT_SHA
 
 RUN set -eux; \
     if [ "$TARGETARCH" = "amd64" ] && [ "$BUILDARCH" != "amd64" ]; then \

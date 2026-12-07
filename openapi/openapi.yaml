@@ -866,6 +866,7 @@ components:
     SystemInfo:
       type: object
       required:
+        - core_build
         - system_memory_used_kb
         - system_memory_total_kb
         - cpu_usage_percent
@@ -874,6 +875,14 @@ components:
         - mps_max_bond_dim
         - pcs_memory_policy
       properties:
+        core_build:
+          type: string
+          description: >-
+            The commits this core was built from, each 12 hex digits with
+            `-dirty` when the tree had uncommitted changes, or `unknown`. Two
+            cores that should compute alike, such as the orchestrator's
+            spot-check reference and a node's, report the same value.
+          example: wqc-core@653b11a2c4d1 wqc-stark-engine@8916c29e07aa
         system_memory_used_kb:
           type: integer
           format: int64
