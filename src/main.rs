@@ -197,6 +197,7 @@ fn print_core_banner(mode: &str, addr: &str) {
             );
         }
     }
+    println!("  🏷  {:8} {}", "BUILD".bold(), api::CORE_BUILD.dimmed());
 
     let engine_line = if tn.requested == tn.active {
         match tn.active.as_str() {

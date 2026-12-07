@@ -171,9 +171,17 @@ pub struct LeafPcsResponse {
     pub bytes: u64,
 }
 
+/// The commits this core was built from, as `build.rs` found them.
+pub const CORE_BUILD: &str = env!("WQC_CORE_BUILD");
+
 /// Host resource snapshot for orchestrator / node capacity discovery.
 #[derive(Debug, Serialize)]
 pub struct SystemInfo {
+    /// The commits this core was built from (`build.rs`), e.g.
+    /// `wqc-core@653b11a2c4d1 wqc-stark-engine@8916c29e07aa`. Two cores that
+    /// should compute alike, such as the orchestrator's spot-check reference and
+    /// the nodes', report the same value.
+    pub core_build: &'static str,
     pub system_memory_used_kb: u64,
     pub system_memory_total_kb: u64,
     pub cpu_usage_percent: f32,
@@ -855,6 +863,7 @@ pub async fn get_system_info() -> Json<SystemInfo> {
     let sv_seconds_per_row = crate::sv_leaf::seconds_per_row();
 
     Json(SystemInfo {
+        core_build: CORE_BUILD,
         system_memory_used_kb: sys.used_memory() / 1024,
         system_memory_total_kb: sys.total_memory() / 1024,
         cpu_usage_percent: sys.global_cpu_info().cpu_usage(),
@@ -882,6 +891,54 @@ mod tests {
         compute, validate_sample_task, ComputeResponse, ComputeTask, NoiseModel,
         MAX_TRAJECTORY_QUBITS,
     };
+
+    /// `/sysinfo`'s `core_build` names both commits, each 12 hex digits, so a
+    /// reference core and a node's can be told apart. Built from git
+    /// checkouts, as here and in CI, neither is unknown.
+    #[test]
+    fn core_build_names_both_commits() {
+        let parts: Vec<&str> = super::CORE_BUILD.split(' ').collect();
+        assert_eq!(parts.len(), 2, "{}", super::CORE_BUILD);
+        for (part, repo) in parts.iter().zip(["wqc-core", "wqc-stark-engine"]) {
+            let sha = part
+                .strip_prefix(&format!("{repo}@"))
+                .unwrap_or_else(|| panic!("{part} is not {repo}'s"));
+            let sha = sha.strip_suffix("-dirty").unwrap_or(sha);
+            assert!(
+                sha.len() == 12 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{part}"
+            );
+        }
+    }
+
+    /// Each commit is the one of its own repository: the one the build was given, or else
+    /// the one of its checkout, or `unknown` without git.
+    #[test]
+    fn core_build_is_each_repositorys_commit() {
+        let core = env!("CARGO_MANIFEST_DIR");
+        let sibling = format!("{core}/../wqc-stark-engine");
+        let given = [
+            option_env!("WQC_CORE_GIT_SHA"),
+            option_env!("WQC_STARK_ENGINE_GIT_SHA"),
+        ];
+        let parts: Vec<&str> = super::CORE_BUILD.split(' ').collect();
+        for ((part, dir), given) in parts.iter().zip([core, &sibling]).zip(given) {
+            let (_, built) = part.split_once('@').expect(part);
+            let built = built.strip_suffix("-dirty").unwrap_or(built);
+            let head = std::process::Command::new("git")
+                .args(["-C", dir, "rev-parse", "HEAD"])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| String::from_utf8_lossy(&out.stdout).trim()[..12].to_string());
+            let want = match (given.map(str::trim).filter(|v| !v.is_empty()), head) {
+                (Some(sha), _) => sha.to_string(),
+                (None, Some(head)) => head,
+                (None, None) => "unknown".to_string(),
+            };
+            assert_eq!(built, want, "{part} built from {dir}");
+        }
+    }
 
     fn terminal_sample_task(noise: Option<serde_json::Value>) -> ComputeTask {
         use crate::engine::{Gate, MeasureParams};
