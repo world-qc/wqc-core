@@ -22,10 +22,16 @@ fn main() {
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=build.rs");
     let core = commit("WQC_CORE_GIT_SHA", &manifest);
-    let stark = commit(
-        "WQC_STARK_ENGINE_GIT_SHA",
-        &manifest.join("../wqc-stark-engine"),
-    );
+    let sibling = manifest.join("../wqc-stark-engine");
+    // The same for the sibling's crates that `[patch]` builds against: its
+    // index does not change on an edit there either.
+    for krate in ["wqc-stark-core", "wqc-sv-stark"] {
+        let dir = sibling.join(krate);
+        if dir.is_dir() {
+            println!("cargo:rerun-if-changed={}", dir.display());
+        }
+    }
+    let stark = commit("WQC_STARK_ENGINE_GIT_SHA", &sibling);
     println!("cargo:rustc-env=WQC_CORE_BUILD=wqc-core@{core} wqc-stark-engine@{stark}");
 }
 
