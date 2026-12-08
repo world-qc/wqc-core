@@ -3623,7 +3623,6 @@ dependencies = [
  "p3-uni-stark 0.9.0-rc.2",
  "p3-util 0.9.0-rc.2",
  "postcard",
- "rand 0.10.3",
  "serde",
  "serde_json",
  "sha3 0.10.9",
