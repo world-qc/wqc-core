@@ -110,6 +110,40 @@ mod tests {
         assert!(fired.iter().all(|&n| n > 0), "{fired:?}");
     }
 
+    /// A draw equal to `p` is not below it: neither noise fires (§7.1 says
+    /// `u < p`), and depolarizing takes no Pauli draw.
+    #[test]
+    fn a_draw_equal_to_p_does_not_fire() {
+        for seed in 0..16 {
+            let u = SamplingRng::new(seed).uniform();
+            let depolarizing = NoiseModel {
+                depolarizing_p: Some(u),
+                readout_error: None,
+            };
+            let mut state = DenseTnState::try_new(1).unwrap();
+            let mut rng = SamplingRng::new(seed);
+            depolarizing.apply_depolarizing(&mut state, 0, &mut rng);
+            assert_eq!(state.state[0], Complex64::new(1.0, 0.0), "seed {seed}");
+            let mut reference = SamplingRng::new(seed);
+            reference.next_u64();
+            assert_eq!(
+                rng.next_u64(),
+                reference.next_u64(),
+                "seed {seed}: one draw"
+            );
+
+            let readout = NoiseModel {
+                depolarizing_p: None,
+                readout_error: Some(u),
+            };
+            assert_eq!(
+                readout.apply_readout(0, &mut SamplingRng::new(seed)),
+                0,
+                "seed {seed}"
+            );
+        }
+    }
+
     /// A readout error flips the bit when one uniform draw is below `p`.
     #[test]
     fn readout_draws_as_specified() {

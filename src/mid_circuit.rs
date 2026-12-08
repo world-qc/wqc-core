@@ -473,6 +473,61 @@ fn normalize_dense(state: &mut DenseTnState) {
 #[cfg(test)]
 mod tests {
 
+    /// RESET draws from its own stream under `shot_seed ^ 0x5245534554524e47`
+    /// (zk-STARK.md §7.1). Resetting one half of a Bell pair sets the other
+    /// half, so each shot's count is that stream's first draw.
+    #[test]
+    fn reset_draws_from_its_own_stream() {
+        let gates = vec![
+            Gate::H(0),
+            Gate::CNOT(0, 1),
+            Gate::RESET(0),
+            Gate::MEASURE(MeasureParams { qubit: 1, cbit: 0 }),
+        ];
+        let seed = 11u64;
+        let mut want = std::collections::BTreeMap::new();
+        for k in 0..64u64 {
+            let shot_seed = seed.wrapping_add(k);
+            let u = SamplingRng::new(shot_seed ^ 0x5245_5345_5452_4e47).uniform();
+            let key = if u < 0.5 { "0" } else { "1" };
+            *want.entry(key.to_string()).or_insert(0u64) += 1;
+        }
+        let got = sample_measurements_untraced(&gates, 2, 1, 64, seed, None).expect("sample");
+        assert_eq!(got.counts, want);
+    }
+
+    /// A noisy shot takes its draws in gate order (zk-STARK.md §7.1):
+    /// depolarizing after X (and its Pauli when it fires), the MEASURE, then
+    /// the readout error.
+    #[test]
+    fn noisy_shots_draw_in_gate_order() {
+        let gates = vec![
+            Gate::X(0),
+            Gate::MEASURE(MeasureParams { qubit: 0, cbit: 0 }),
+        ];
+        let noise = NoiseModel {
+            depolarizing_p: Some(0.3),
+            readout_error: Some(0.2),
+        };
+        let seed = 7u64;
+        let mut want = std::collections::BTreeMap::new();
+        for k in 0..256u64 {
+            let mut rng = SamplingRng::new(seed.wrapping_add(k));
+            let mut bit = 1u8; // X|0⟩
+            if rng.uniform() < 0.3 && rng.below(3) != 2 {
+                bit = 0; // X or Y takes |1⟩ back to |0⟩; Z keeps it
+            }
+            rng.uniform(); // the MEASURE: its outcome is certain here
+            if rng.uniform() < 0.2 {
+                bit ^= 1;
+            }
+            *want.entry(bit.to_string()).or_insert(0u64) += 1;
+        }
+        let got =
+            sample_measurements_untraced(&gates, 1, 1, 256, seed, Some(&noise)).expect("sample");
+        assert_eq!(got.counts, want);
+    }
+
     // The untraced sampler draws the same counts as the traced one: a noisy
     // run keeps no trace, and its votes still agree with a run that does.
     #[test]
