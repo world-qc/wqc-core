@@ -1,10 +1,10 @@
 //! Phase C1: mid-circuit measurement, RESET, and classical IF gates.
 
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 
-use wqc_stark_engine::{canonicalize_terminal_statevector, z_marginal_from_statevector};
+use wqc_stark_engine::{
+    canonicalize_terminal_statevector, z_marginal_from_statevector, SamplingRng,
+};
 
 use crate::engine::{EngineError, Gate, MeasureParams};
 use crate::noise::NoiseModel;
@@ -322,11 +322,11 @@ fn simulate_one_shot_with_trace(
 ) -> Result<TrajectoryShotTrace, EngineError> {
     let mut state = DenseTnState::try_new(qubit_count)?;
     let mut classical = vec![0u8; classical_bit_count];
-    let mut rng = StdRng::seed_from_u64(seed);
+    let mut rng = SamplingRng::new(seed);
     // RESET draws from its own stream: the trajectory proof replays `rng`
     // once per MEASURE (stark-engine `evaluate_trajectory_shot_sampling_
     // constraints`), so a draw here would shift every later measurement.
-    let mut reset_rng = StdRng::seed_from_u64(seed ^ RESET_STREAM_DOMAIN);
+    let mut reset_rng = SamplingRng::new(seed ^ RESET_STREAM_DOMAIN);
     let mut measures = Vec::new();
 
     for (gate_index, gate) in gates.iter().enumerate() {
@@ -342,7 +342,7 @@ fn simulate_one_shot_with_trace(
                 let canonical = canonicalize_terminal_statevector(&pre_measure_statevector);
                 let (p0, p1) = z_marginal_from_statevector(&canonical, spec.qubit, qubit_count)
                     .unwrap_or_else(|| z_marginal(&state, spec.qubit));
-                let outcome = if rng.gen::<f64>() < p0 / (p0 + p1).max(1e-30) {
+                let outcome = if rng.uniform() < p0 / (p0 + p1).max(1e-30) {
                     0
                 } else {
                     1
@@ -392,7 +392,7 @@ fn apply_noisy_unitary(
     state: &mut DenseTnState,
     gate: &Gate,
     noise: Option<&NoiseModel>,
-    rng: &mut StdRng,
+    rng: &mut SamplingRng,
 ) {
     state.apply_gate(gate);
     if let Some(noise) = noise {
@@ -446,9 +446,9 @@ fn collapse_z(state: &mut DenseTnState, qubit: usize, outcome: u8) {
 /// then an X when it read 1. Projecting onto |0⟩ instead would post-select:
 /// it changes the other qubits' distribution, and leaves no state at all
 /// when the qubit is |1⟩.
-fn reset_qubit(state: &mut DenseTnState, qubit: usize, rng: &mut StdRng) {
+fn reset_qubit(state: &mut DenseTnState, qubit: usize, rng: &mut SamplingRng) {
     let (p0, p1) = z_marginal(state, qubit);
-    let outcome = if rng.gen::<f64>() < p0 / (p0 + p1).max(1e-30) {
+    let outcome = if rng.uniform() < p0 / (p0 + p1).max(1e-30) {
         0
     } else {
         1
@@ -717,7 +717,8 @@ mod tests {
     /// gate; measured qubits frozen until RESET) match the exact distribution.
     #[test]
     fn random_mid_circuits_match_the_exact_distribution() {
-        use rand::Rng;
+        use rand::rngs::StdRng;
+        use rand::{Rng, SeedableRng};
         let mut rng = StdRng::seed_from_u64(0x0d1d_2026_1128);
         for case in 0..40 {
             let n = rng.gen_range(1..=4usize);
