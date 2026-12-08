@@ -3,12 +3,11 @@
 use std::collections::BTreeMap;
 
 use num_complex::Complex64;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{snap_amplitude_component, EngineError, Gate, MeasureParams};
 use crate::tn::MpsState;
+use wqc_stark_engine::SamplingRng;
 
 /// Client output mode for `/compute`.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -174,9 +173,9 @@ pub fn sample_counts_from_probabilities(
         cumulative.push((*label, acc));
     }
 
-    let mut rng = StdRng::seed_from_u64(seed);
+    let mut rng = SamplingRng::new(seed);
     for _ in 0..shots {
-        let r: f64 = rng.gen();
+        let r = rng.uniform();
         let label = cumulative
             .iter()
             .find(|(_, c)| r <= *c)
@@ -273,6 +272,20 @@ mod tests {
         assert_eq!(gpu_counts, cpu_counts);
     }
 
+    /// The verifier replays the counts with the same sampling PRNG
+    /// (zk-STARK.md, "Sampling PRNG"), so both draw the same shots.
+    #[test]
+    fn counts_are_the_verifiers_replay() {
+        let probs: BTreeMap<String, f64> = [("00", 0.1), ("01", 0.2), ("10", 0.3), ("11", 0.4)]
+            .into_iter()
+            .map(|(k, p)| (k.to_string(), p))
+            .collect();
+        let table: Vec<(String, f64)> = probs.iter().map(|(k, p)| (k.clone(), *p)).collect();
+        let ours = sample_counts_from_probabilities(&probs, 4096, 0x5eed).counts;
+        let replay = wqc_stark_engine::sample_counts_from_probabilities(&table, 4096, 0x5eed);
+        assert_eq!(ours, replay);
+    }
+
     #[test]
     fn golden_sample_counts_for_orchestrator_crosscheck() {
         let mut workspace = ContractionWorkspace::try_allocate(1, 1).expect("allocate");
@@ -285,8 +298,8 @@ mod tests {
         let measures = vec![MeasureParams { qubit: 0, cbit: 0 }];
         let sample = sample_terminal_measurements(workspace.register_mut(), &measures, 1, 256, 99)
             .expect("sample");
-        assert_eq!(sample.counts.get("0").copied(), Some(118));
-        assert_eq!(sample.counts.get("1").copied(), Some(138));
+        assert_eq!(sample.counts.get("0").copied(), Some(122));
+        assert_eq!(sample.counts.get("1").copied(), Some(134));
     }
 
     #[test]
