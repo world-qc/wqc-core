@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: WQC Core Compute HTTP API
-  version: 0.2.0
+  version: 0.3.0
   description: |
     Internal HTTP JSON API of the `wqc-core` prover process. This file is the
     source of truth for request and response shapes.
@@ -11,12 +11,14 @@ info:
     route or status changes, a patch bump when only the descriptions do.
 
     **Audience:** `wqc-node` (and local tooling) on the same host. This is not
-    a public API — there is no auth layer and CORS is permissive
-    (`CorsLayer::permissive()`). Do not expose it to a network.
+    a public API — there is no auth layer, and no CORS headers are sent, so
+    a browser keeps a page elsewhere from calling it. Do not expose it to a
+    network.
 
     **Transport:** `WQC_CONNECTION_MODE=uds` (default) listens on
     `WQC_SOCKET_PATH` (default `/var/run/wqc-core.sock`); `tcp` listens on
-    `0.0.0.0:WQC_CORE_TCP_PORT` (default `3000`). The paths and payloads are
+    `WQC_CORE_TCP_HOST:WQC_CORE_TCP_PORT` (default `0.0.0.0:3000`; the miner
+    on Windows passes `127.0.0.1`). The paths and payloads are
     identical on both. The `servers` entry below only describes the TCP mode
     because OpenAPI cannot express a Unix socket.
 
