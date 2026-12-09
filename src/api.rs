@@ -838,11 +838,19 @@ pub const NETWORK_GATE_SPLIT: &str = "NETWORK_GATE_SPLIT";
 /// votes and this core's disagree.
 pub const NOISY_TERMINAL_SAMPLES: &str = "NOISY_TERMINAL_SAMPLES";
 
+/// Executor capability listed with the gates: shots, mid-circuit outcomes,
+/// RESET and noise are drawn from the generator of zk-STARK.md §7.1
+/// (`SamplingRng`). A core that draws from another returns other counts for
+/// the same seed, so its votes and this core's, and the spot-check
+/// reference's, disagree.
+pub const SAMPLING_RNG_CHACHA20: &str = "SAMPLING_RNG_CHACHA20";
+
 /// Returns supported gates for orchestrator discovery, then capabilities.
 pub async fn get_supported_gates() -> Json<Vec<String>> {
     use strum::IntoEnumIterator;
     let mut gates: Vec<String> = crate::engine::Gate::iter().map(|g| g.to_string()).collect();
     gates.push(NOISY_TERMINAL_SAMPLES.to_string());
+    gates.push(SAMPLING_RNG_CHACHA20.to_string());
     gates.push(NETWORK_GATE_SPLIT.to_string());
     Json(gates)
 }
@@ -1178,6 +1186,10 @@ mod tests {
         assert!(gates.iter().any(|g| g == "CNOT"), "{gates:?}");
         assert!(
             gates.iter().any(|g| g == super::NOISY_TERMINAL_SAMPLES),
+            "{gates:?}"
+        );
+        assert!(
+            gates.iter().any(|g| g == super::SAMPLING_RNG_CHACHA20),
             "{gates:?}"
         );
         assert_eq!(
