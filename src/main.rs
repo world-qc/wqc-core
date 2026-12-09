@@ -1,7 +1,7 @@
 #![deny(unused_imports)]
 #![allow(dead_code)] // Phase B/C APIs are wired incrementally across modules.
 
-use axum::{extract::DefaultBodyLimit, routing::post, Json, Router};
+use axum::{extract::DefaultBodyLimit, response::IntoResponse, routing::post, Json, Router};
 use colored::*;
 #[cfg(unix)]
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -17,7 +17,6 @@ use tokio::net::TcpListener;
 use tokio::net::UnixListener;
 #[cfg(unix)]
 use tower::Service;
-use tower_http::cors::CorsLayer;
 
 mod api;
 mod basis;
@@ -46,6 +45,27 @@ const MAX_REQUEST_BYTES: usize = 16 << 20;
 /// (`requestLeafPcs` skips v2 ones). A v2 leaf PCS would add its state and need more.
 const MAX_PROOF_REQUEST_BYTES: usize = 48 << 20;
 
+/// Where core listens in TCP mode: `WQC_CORE_TCP_HOST` (an IP address, every
+/// interface by default) and `WQC_CORE_TCP_PORT` (3000 by default). A
+/// container is reached from outside it; the miner on Windows, where core
+/// cannot use a socket file, passes the loopback, so nothing else on the
+/// machine's network reaches it.
+fn tcp_bind_addr(host: Option<&str>, port: Option<&str>) -> Result<SocketAddr, String> {
+    let ip: std::net::IpAddr = match host {
+        None => [0, 0, 0, 0].into(),
+        Some(h) => h
+            .parse()
+            .map_err(|e| format!("WQC_CORE_TCP_HOST {h:?} is not an IP address: {e}"))?,
+    };
+    let port: u16 = match port {
+        None => 3000,
+        Some(p) => p
+            .parse()
+            .map_err(|e| format!("WQC_CORE_TCP_PORT {p:?} is not a port: {e}"))?,
+    };
+    Ok(SocketAddr::new(ip, port))
+}
+
 fn app() -> Router {
     Router::new()
         .route("/compute", post(api::handle_compute))
@@ -64,7 +84,21 @@ fn app() -> Router {
             axum::routing::get(|| async { Json(serde_json::json!({ "status": "UP" })) }),
         )
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
-        .layer(CorsLayer::permissive())
+        .layer(axum::middleware::from_fn(refuse_browsers))
+}
+
+/// Refuses any request that carries an `Origin` header. Only the node, the
+/// miner and the orchestrator call core, and none of them sends one; a
+/// browser does on every POST, including from a page that rebinds its own
+/// name to the loopback, which no CORS policy would stop.
+async fn refuse_browsers(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if req.headers().contains_key(axum::http::header::ORIGIN) {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(req).await
 }
 
 #[tokio::main]
@@ -133,11 +167,15 @@ async fn main() {
         }
         _ => {
             // Default Fallback: Standard TCP Network Mode
-            let port = std::env::var("WQC_CORE_TCP_PORT")
-                .ok()
-                .and_then(|p| p.parse().ok())
-                .unwrap_or(3000);
-            let addr = SocketAddr::from(([0, 0, 0, 0], port));
+            let host = std::env::var("WQC_CORE_TCP_HOST").ok();
+            let port = std::env::var("WQC_CORE_TCP_PORT").ok();
+            let addr = match tcp_bind_addr(host.as_deref(), port.as_deref()) {
+                Ok(addr) => addr,
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(2);
+                }
+            };
 
             let url = format!("http://{}", addr);
             print_core_banner(connection_mode.as_str(), &url);
@@ -279,6 +317,90 @@ mod tests {
             .await
             .unwrap()
             .status()
+    }
+
+    /// Only the node and the orchestrator call core, never a browser. A page the
+    /// operator opens elsewhere gets no CORS headers, so the browser keeps its
+    /// requests to a core listening on TCP from being sent or read; the
+    /// `Origin` check refuses them besides.
+    #[tokio::test]
+    async fn a_cross_origin_request_gets_no_cors_headers() {
+        let preflight = Request::builder()
+            .method("OPTIONS")
+            .uri("/compute")
+            .header("origin", "https://elsewhere.example")
+            .header("access-control-request-method", "POST")
+            .header("access-control-request-headers", "content-type")
+            .body(Body::empty())
+            .unwrap();
+        let health = Request::get("/health")
+            .header("origin", "https://elsewhere.example")
+            .body(Body::empty())
+            .unwrap();
+        for req in [preflight, health] {
+            let what = format!("{} {}", req.method(), req.uri());
+            let res = tower::Service::call(&mut app(), req).await.unwrap();
+            for (name, _) in res.headers() {
+                assert!(
+                    !name.as_str().starts_with("access-control-"),
+                    "{what}: {name}"
+                );
+            }
+        }
+    }
+
+    /// A page that rebinds its own name to the loopback is same-origin to the
+    /// browser, so CORS does not stop it; its POST still carries an `Origin`.
+    #[tokio::test]
+    async fn a_request_from_a_browser_is_refused() {
+        for (method, uri) in [
+            ("POST", "/compute"),
+            ("POST", "/verify"),
+            ("GET", "/health"),
+        ] {
+            for origin in [
+                "http://rebound.example:3000",
+                "http://127.0.0.1:3000",
+                "null",
+            ] {
+                let req = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("origin", origin)
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap();
+                let res = tower::Service::call(&mut app(), req).await.unwrap();
+                assert_eq!(
+                    res.status(),
+                    StatusCode::FORBIDDEN,
+                    "{method} {uri} {origin}"
+                );
+            }
+        }
+        let health = Request::get("/health").body(Body::empty()).unwrap();
+        let res = tower::Service::call(&mut app(), health).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    /// TCP mode listens on every interface unless told otherwise; the miner on
+    /// Windows, where core cannot use a socket file, tells it the loopback.
+    #[test]
+    fn the_tcp_address_comes_from_the_environment() {
+        assert_eq!(
+            tcp_bind_addr(None, None).unwrap(),
+            SocketAddr::from(([0, 0, 0, 0], 3000))
+        );
+        assert_eq!(
+            tcp_bind_addr(Some("127.0.0.1"), Some("39301")).unwrap(),
+            SocketAddr::from(([127, 0, 0, 1], 39301))
+        );
+        assert_eq!(
+            tcp_bind_addr(Some("::1"), None).unwrap(),
+            "[::1]:3000".parse::<SocketAddr>().unwrap()
+        );
+        assert!(tcp_bind_addr(Some("localhost:1"), None).is_err());
+        assert!(tcp_bind_addr(None, Some("port")).is_err());
     }
 
     /// A request over axum's 2 MiB default is read up to `MAX_REQUEST_BYTES`.

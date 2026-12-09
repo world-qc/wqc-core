@@ -52,7 +52,8 @@ is described in [wqc-docs `spec/architecture-current.md` §3](https://github.com
 | `WQC_TN_BACKEND` | `cpu` | `webgpu` offloads 1q/merge kernels (needs `--features webgpu`) |
 | `WQC_CONNECTION_MODE` | `uds` | `uds` (Unix socket) or `tcp` |
 | `WQC_SOCKET_PATH` | `/var/run/wqc-core.sock` | Unix socket path when `WQC_CONNECTION_MODE=uds` |
-| `WQC_CORE_TCP_PORT` | `3000` | TCP port when `WQC_CONNECTION_MODE=tcp` (binds `0.0.0.0`) |
+| `WQC_CORE_TCP_HOST` | `0.0.0.0` | IP address to listen on when `WQC_CONNECTION_MODE=tcp` (the miner on Windows passes `127.0.0.1`) |
+| `WQC_CORE_TCP_PORT` | `3000` | TCP port when `WQC_CONNECTION_MODE=tcp` |
 | `WQC_MAX_MEMORY_GB` | (unset) | PCS memory budget (GiB); unset disables the gate |
 | `WQC_PCS_MEMORY_POLICY` | `refuse` | `refuse` (fail prove) or `spill` (auto-lower Mmcs chunk) when over budget. Exposed to nodes via `GET /sysinfo` → `pcs_memory_policy` for open-call bid eligibility. |
 | `WQC_PCS_MMCS_GROUP_CHUNK` | `24` | Mmcs group chunk size for leaf/agg PCS prove (time vs wire trade-off) |
@@ -89,10 +90,13 @@ A request body over 16 MiB gets `413 Payload Too Large`. That is twice the orche
 circuit. `/leaf_pcs` and `/verify` carry a leaf proof in base64 and take up to 48 MiB: a
 result carries at most 32 MiB.
 
-There is no auth layer and CORS is permissive. This API is for `wqc-node` on the same
-host; do not expose it to a network. The default transport is a **Unix domain socket**.
-When `WQC_CONNECTION_MODE=tcp`, the process binds **`0.0.0.0`** (all interfaces) with
-no TLS or auth — use only on loopback-trusted hosts.
+There is no auth layer. No CORS headers are sent, and a request that carries an `Origin`
+header gets `403 Forbidden`: the node, the miner and the orchestrator send none, and a
+browser does, even from a page that rebinds its own name to the loopback. This API is for `wqc-node` on the same host; do not expose it to a
+network. The default transport is a **Unix domain socket**. When
+`WQC_CONNECTION_MODE=tcp`, the process binds `WQC_CORE_TCP_HOST` (**`0.0.0.0`**, all
+interfaces, by default, for containers) with no TLS or auth; outside a container, pass
+`127.0.0.1`.
 
 ## Payload semantics
 
