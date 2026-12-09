@@ -1,7 +1,7 @@
 #![deny(unused_imports)]
 #![allow(dead_code)] // Phase B/C APIs are wired incrementally across modules.
 
-use axum::{extract::DefaultBodyLimit, routing::post, Json, Router};
+use axum::{extract::DefaultBodyLimit, response::IntoResponse, routing::post, Json, Router};
 use colored::*;
 #[cfg(unix)]
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -84,6 +84,21 @@ fn app() -> Router {
             axum::routing::get(|| async { Json(serde_json::json!({ "status": "UP" })) }),
         )
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        .layer(axum::middleware::from_fn(refuse_browsers))
+}
+
+/// Refuses any request that carries an `Origin` header. Only the node, the
+/// miner and the orchestrator call core, and none of them sends one; a
+/// browser does on every POST, including from a page that rebinds its own
+/// name to the loopback, which no CORS policy would stop.
+async fn refuse_browsers(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if req.headers().contains_key(axum::http::header::ORIGIN) {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(req).await
 }
 
 #[tokio::main]
@@ -306,7 +321,8 @@ mod tests {
 
     /// Only the node and the orchestrator call core, never a browser. A page the
     /// operator opens elsewhere gets no CORS headers, so the browser keeps its
-    /// requests to a core listening on TCP from being sent or read.
+    /// requests to a core listening on TCP from being sent or read; the
+    /// `Origin` check refuses them besides.
     #[tokio::test]
     async fn a_cross_origin_request_gets_no_cors_headers() {
         let preflight = Request::builder()
@@ -331,6 +347,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A page that rebinds its own name to the loopback is same-origin to the
+    /// browser, so CORS does not stop it; its POST still carries an `Origin`.
+    #[tokio::test]
+    async fn a_request_from_a_browser_is_refused() {
+        for (method, uri) in [
+            ("POST", "/compute"),
+            ("POST", "/verify"),
+            ("GET", "/health"),
+        ] {
+            for origin in [
+                "http://rebound.example:3000",
+                "http://127.0.0.1:3000",
+                "null",
+            ] {
+                let req = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("origin", origin)
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap();
+                let res = tower::Service::call(&mut app(), req).await.unwrap();
+                assert_eq!(
+                    res.status(),
+                    StatusCode::FORBIDDEN,
+                    "{method} {uri} {origin}"
+                );
+            }
+        }
+        let health = Request::get("/health").body(Body::empty()).unwrap();
+        let res = tower::Service::call(&mut app(), health).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
     }
 
     /// TCP mode listens on every interface unless told otherwise; the miner on

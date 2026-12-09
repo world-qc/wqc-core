@@ -90,8 +90,9 @@ A request body over 16 MiB gets `413 Payload Too Large`. That is twice the orche
 circuit. `/leaf_pcs` and `/verify` carry a leaf proof in base64 and take up to 48 MiB: a
 result carries at most 32 MiB.
 
-There is no auth layer, and no CORS headers are sent: a browser keeps a page elsewhere
-from calling core. This API is for `wqc-node` on the same host; do not expose it to a
+There is no auth layer. No CORS headers are sent, and a request that carries an `Origin`
+header gets `403 Forbidden`: the node, the miner and the orchestrator send none, and a
+browser does, even from a page that rebinds its own name to the loopback. This API is for `wqc-node` on the same host; do not expose it to a
 network. The default transport is a **Unix domain socket**. When
 `WQC_CONNECTION_MODE=tcp`, the process binds `WQC_CORE_TCP_HOST` (**`0.0.0.0`**, all
 interfaces, by default, for containers) with no TLS or auth; outside a container, pass

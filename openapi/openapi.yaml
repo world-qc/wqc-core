@@ -8,11 +8,14 @@ info:
 
     **Version:** `info.version` counts changes to this contract on its own,
     apart from any release: a minor bump when a request or response field,
-    route or status changes, a patch bump when only the descriptions do.
+    route or status changes, or when who may call it does (transport,
+    origin checks), a patch bump when only the descriptions do.
 
     **Audience:** `wqc-node` (and local tooling) on the same host. This is not
-    a public API — there is no auth layer, and no CORS headers are sent, so
-    a browser keeps a page elsewhere from calling it. Do not expose it to a
+    a public API — there is no auth layer. No CORS headers are sent, and
+    any request that carries an `Origin` header gets `403` before its
+    route: none of these callers sends one, and a browser does, even from a
+    page that rebinds its own name to the loopback. Do not expose it to a
     network.
 
     **Transport:** `WQC_CONNECTION_MODE=uds` (default) listens on
