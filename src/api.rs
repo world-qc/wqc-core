@@ -1184,17 +1184,15 @@ mod tests {
     async fn gates_list_the_split_capability_last() {
         let axum::Json(gates) = super::get_supported_gates().await;
         assert!(gates.iter().any(|g| g == "CNOT"), "{gates:?}");
-        assert!(
-            gates.iter().any(|g| g == super::NOISY_TERMINAL_SAMPLES),
-            "{gates:?}"
-        );
-        assert!(
-            gates.iter().any(|g| g == super::SAMPLING_RNG_CHACHA20),
-            "{gates:?}"
-        );
-        assert_eq!(
-            gates.last().map(String::as_str),
-            Some(super::NETWORK_GATE_SPLIT)
-        );
+        // wqc-node maps these names to its capability bits: spelled out here
+        // so a rename on one side fails before it reaches a network.
+        for name in [
+            "NOISY_TERMINAL_SAMPLES",
+            "SAMPLING_RNG_CHACHA20",
+            "NETWORK_GATE_SPLIT",
+        ] {
+            assert!(gates.iter().any(|g| g == name), "{name}: {gates:?}");
+        }
+        assert_eq!(gates.last().map(String::as_str), Some("NETWORK_GATE_SPLIT"));
     }
 }
