@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: WQC Core Compute HTTP API
-  version: 0.2.0
+  version: 0.2.1
   description: |
     Internal HTTP JSON API of the `wqc-core` prover process. This file is the
     source of truth for request and response shapes.
@@ -248,8 +248,11 @@ paths:
       description: |
         Names come from the `Gate` enum, uppercased, followed by executor
         capabilities: `NOISY_TERMINAL_SAMPLES` (a noisy `sample_counts`
-        circuit that measures only at the end is sampled with its noise) and
-        `NETWORK_GATE_SPLIT` (network trees may take a CNOT or CZ as halves).
+        circuit that measures only at the end is sampled with its noise),
+        `SAMPLING_RNG_CHACHA20` (shots, mid-circuit outcomes, RESET and noise
+        are drawn from the ChaCha20 generator of zk-STARK.md §7.1) and
+        `NETWORK_GATE_SPLIT` (network trees may take a CNOT or CZ as halves),
+        always last.
         `wqc-node` maps this list to its `supported_features` bitmask at
         startup and skips task announcements it cannot execute.
       operationId: getSupportedGates
@@ -279,6 +282,9 @@ paths:
                     MEASURE,
                     RESET,
                     IF,
+                    NOISY_TERMINAL_SAMPLES,
+                    SAMPLING_RNG_CHACHA20,
+                    NETWORK_GATE_SPLIT,
                   ]
 
   /sysinfo:
