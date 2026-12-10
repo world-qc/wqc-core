@@ -410,7 +410,7 @@ mod integration_tests {
         let spec_hash = crate::distribution_proof::calculate_measurement_spec_hash(
             &crate::mid_circuit::collect_measures(&gates),
         );
-        let trajectory = build_trajectory_segment(&trace, 2, 42, 16, spec_hash);
+        let trajectory = build_trajectory_segment(&trace, 2, 42, 16, spec_hash).expect("segment");
 
         let mut workspace = ContractionWorkspace::try_allocate(2, 2).expect("allocate");
         let unitary_gates = extract_unitary_gates_for_proof(&gates);
@@ -471,7 +471,7 @@ mod integration_tests {
         let spec_hash = crate::distribution_proof::calculate_measurement_spec_hash(
             &crate::mid_circuit::collect_measures(&gates),
         );
-        let trajectory = build_trajectory_segment(&trace, 2, 7, 8, spec_hash);
+        let trajectory = build_trajectory_segment(&trace, 2, 7, 8, spec_hash).expect("segment");
 
         let mut workspace = ContractionWorkspace::try_allocate(2, 2).expect("allocate");
         let mut unitary_circuit = Circuit::new(2);

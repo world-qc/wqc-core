@@ -641,13 +641,16 @@ fn compute(mut task: ComputeTask) -> Result<ComputeResponse, (StatusCode, String
     }
 
     let trajectory_segment = if let Some(trace) = mid_circuit_trace.as_ref() {
-        Some(build_trajectory_segment(
-            trace,
-            task.qubit_count as u32,
-            task.sample_seed.unwrap_or(0),
-            task.shots.unwrap_or(0),
-            logical_spec_hash,
-        ))
+        Some(
+            build_trajectory_segment(
+                trace,
+                task.qubit_count as u32,
+                task.sample_seed.unwrap_or(0),
+                task.shots.unwrap_or(0),
+                logical_spec_hash,
+            )
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+        )
     } else {
         None
     };

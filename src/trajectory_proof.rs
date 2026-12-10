@@ -9,6 +9,7 @@ use wqc_stark_engine::{
 };
 
 use crate::distribution_proof::DistributionProofStatus;
+use crate::engine::EngineError;
 use crate::mid_circuit::TrajectoryTrace;
 
 /// Phase C2c — mid-circuit trajectory transcript binding (algebraic verify).
@@ -48,20 +49,24 @@ pub fn distribution_stark_status_trajectory_air_zk_linked() -> DistributionProof
 /// marginals of its 1e-4 grid as the reference the marginal AIR proves.
 /// Statevectors that differ off the grid share a digest, so the key also
 /// holds the drawn marginals.
+///
+/// Also returns each event's digest, in shot and measure order. A digest reads
+/// all 2^qubits amplitudes and is most of the time a wide shot takes, so it is
+/// computed once, and a client that has gone stops the next one.
 fn collect_marginal_witnesses(
     trace: &TrajectoryTrace,
     qubit_count: u32,
-) -> (Vec<TrajectoryMarginalWitness>, String) {
+) -> Result<(Vec<TrajectoryMarginalWitness>, Vec<String>), EngineError> {
     type WitnessKey = (String, u32, u64, u64);
     let mut by_key: BTreeMap<WitnessKey, TrajectoryMarginalWitness> = BTreeMap::new();
-    let mut unitary_link = String::new();
+    let mut digests = Vec::new();
 
     for shot in &trace.traces {
-        for (measure_index, m) in shot.measures.iter().enumerate() {
+        for m in &shot.measures {
+            crate::cancel::check()?;
+            // The digest quantizes to the 1e-4 grid itself.
             let digest = calculate_terminal_statevector_digest(&m.pre_measure_statevector);
-            if unitary_link.is_empty() && shot.shot_index == 0 && measure_index == 0 {
-                unitary_link = digest.clone();
-            }
+            digests.push(digest.clone());
             let key = (
                 digest.clone(),
                 m.qubit as u32,
@@ -84,18 +89,27 @@ fn collect_marginal_witnesses(
         }
     }
 
-    (by_key.into_values().collect(), unitary_link)
+    Ok((by_key.into_values().collect(), digests))
 }
 
-/// Builds a trajectory segment from a sampled mid-circuit trace.
+/// Builds a trajectory segment from a sampled mid-circuit trace. `Err` only
+/// when the computation is cancelled.
 pub fn build_trajectory_segment(
     trace: &TrajectoryTrace,
     qubit_count: u32,
     sample_seed: u64,
     shots: u64,
     measurement_spec_hash: String,
-) -> TrajectorySegment {
-    let (marginal_witnesses, unitary_link_digest) = collect_marginal_witnesses(trace, qubit_count);
+) -> Result<TrajectorySegment, EngineError> {
+    let (marginal_witnesses, digests) = collect_marginal_witnesses(trace, qubit_count)?;
+    // The first MEASURE of shot 0 links the trajectory to the unitary trace.
+    let unitary_link_digest = trace
+        .traces
+        .first()
+        .filter(|shot| shot.shot_index == 0 && !shot.measures.is_empty())
+        .and_then(|_| digests.first().cloned())
+        .unwrap_or_default();
+    let mut digests = digests.into_iter();
     let traces: Vec<TrajectoryShotTrace> = trace
         .traces
         .iter()
@@ -107,24 +121,21 @@ pub fn build_trajectory_segment(
             measures: shot
                 .measures
                 .iter()
-                .map(|m| {
-                    // The digest quantizes to the 1e-4 grid itself.
-                    let digest = calculate_terminal_statevector_digest(&m.pre_measure_statevector);
-                    TrajectoryMeasureEvent {
-                        gate_index: m.gate_index as u32,
-                        qubit: m.qubit as u32,
-                        cbit: m.cbit as u32,
-                        p0: m.p0,
-                        p1: m.p1,
-                        outcome: m.outcome,
-                        pre_measure_statevector_digest: digest,
-                    }
+                .zip(digests.by_ref())
+                .map(|(m, digest)| TrajectoryMeasureEvent {
+                    gate_index: m.gate_index as u32,
+                    qubit: m.qubit as u32,
+                    cbit: m.cbit as u32,
+                    p0: m.p0,
+                    p1: m.p1,
+                    outcome: m.outcome,
+                    pre_measure_statevector_digest: digest,
                 })
                 .collect(),
         })
         .collect();
     let trajectory_digest = calculate_trajectory_digest(&traces);
-    TrajectorySegment {
+    Ok(TrajectorySegment {
         sample_seed,
         shots,
         measurement_spec_hash,
@@ -133,7 +144,7 @@ pub fn build_trajectory_segment(
         unitary_link_digest,
         traces,
         marginal_witnesses,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -146,6 +157,23 @@ mod tests {
         format_trajectory_json, generate_trajectory_stark_bundle, segment_supports_trajectory_zk,
         TRAJ_V2_MARKER,
     };
+
+    #[test]
+    fn a_cancelled_segment_stops() {
+        let gates = vec![
+            Gate::H(0),
+            Gate::MEASURE(MeasureParams { qubit: 0, cbit: 0 }),
+        ];
+        let (_, trace) =
+            sample_mid_circuit_measurements_with_trace(&gates, 1, 1, 4, 7, None).expect("trace");
+        let (guard, flag) = crate::cancel::OnDrop::new();
+        drop(guard);
+        let err = crate::cancel::run(flag, || {
+            build_trajectory_segment(&trace, 1, 7, 4, "spec".into())
+        })
+        .expect_err("cancelled");
+        assert!(err.to_string().contains(crate::cancel::CANCELLED), "{err}");
+    }
 
     #[test]
     fn off_grid_rotation_marginals_match_canonical_witness() {
@@ -181,7 +209,7 @@ mod tests {
             "fixture must sit off the canonical grid (raw {raw_p0}, grid {grid_p0})"
         );
 
-        let segment = build_trajectory_segment(&trace, 2, 11, 4, "spec".into());
+        let segment = build_trajectory_segment(&trace, 2, 11, 4, "spec".into()).expect("segment");
         assert!(evaluate_trajectory_marginal_constraints(&segment));
         assert!(evaluate_trajectory_shot_sampling_constraints(&segment));
 
@@ -217,7 +245,8 @@ mod tests {
         let (grid_p0, grid_p1) = z_marginal_from_statevector(&canonical, 0, n).expect("marginal");
         assert!((grid_p0 / (grid_p0 + grid_p1) - exact_p0).abs() > 1e-3);
 
-        let segment = build_trajectory_segment(&trace, n as u32, 5, 3, "spec".into());
+        let segment =
+            build_trajectory_segment(&trace, n as u32, 5, 3, "spec".into()).expect("segment");
         assert!(evaluate_trajectory_marginal_constraints(&segment));
         assert!(evaluate_trajectory_shot_sampling_constraints(&segment));
         assert!(segment_supports_trajectory_zk(&segment));
@@ -295,7 +324,7 @@ mod tests {
         );
         assert!((m0.p0 - m1.p0).abs() > 1e-4);
 
-        let segment = build_trajectory_segment(&trace, 8, 100, 2, "spec".into());
+        let segment = build_trajectory_segment(&trace, 8, 100, 2, "spec".into()).expect("segment");
         assert_eq!(segment.marginal_witnesses.len(), 2);
         assert!(evaluate_trajectory_marginal_constraints(&segment));
     }
@@ -335,7 +364,8 @@ mod tests {
                 sample_mid_circuit_measurements_with_trace(&gates, n, cbits, 64, 11, None)
                     .expect("trace");
             assert!(sample.counts.len() > 1, "{label}: outcomes must be random");
-            let segment = build_trajectory_segment(&trace, n as u32, 11, 64, "spec".into());
+            let segment =
+                build_trajectory_segment(&trace, n as u32, 11, 64, "spec".into()).expect("segment");
             assert!(
                 evaluate_trajectory_marginal_constraints(&segment),
                 "{label}"
@@ -366,7 +396,7 @@ mod tests {
         ];
         let (_, trace) =
             sample_mid_circuit_measurements_with_trace(&gates, 2, 2, 2, 7, None).expect("trace");
-        let segment = build_trajectory_segment(&trace, 2, 7, 2, "spec".into());
+        let segment = build_trajectory_segment(&trace, 2, 7, 2, "spec".into()).expect("segment");
         let stark_traces: Vec<TrajectoryShotTrace> = segment.traces.clone();
         assert_eq!(
             segment.trajectory_digest,
@@ -393,7 +423,7 @@ mod tests {
         ];
         let (_, trace) =
             sample_mid_circuit_measurements_with_trace(&gates, 2, 2, 512, 42, None).expect("trace");
-        let segment = build_trajectory_segment(&trace, 2, 42, 512, "spec".into());
+        let segment = build_trajectory_segment(&trace, 2, 42, 512, "spec".into()).expect("segment");
         assert!(segment_supports_trajectory_zk(&segment));
 
         let payload = {

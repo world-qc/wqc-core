@@ -98,9 +98,7 @@ impl MpsState {
         let estimated_bytes = mps_workspace_bytes(qubit_count, max_bond_dim);
 
         if !cfg!(test) {
-            let mut sys = sysinfo::System::new_all();
-            sys.refresh_memory();
-            let total = sys.total_memory();
+            let total = crate::memory_budget::host_total_memory_bytes();
             ensure_mps_workspace_budget(estimated_bytes, total)?;
         }
 

@@ -153,15 +153,19 @@ pub fn outcome_key_from_classical(classical: &[u8]) -> String {
     unsafe { String::from_utf8_unchecked(bits) }
 }
 
+/// Shots between two looks at whether the client has gone: a few milliseconds.
+const SHOTS_PER_CANCEL_CHECK: u64 = 1 << 16;
+
 /// Deterministic shot sampling from a probability table and PRNG seed.
+/// `Err` only when the computation is cancelled.
 pub fn sample_counts_from_probabilities(
     probabilities: &BTreeMap<String, f64>,
     shots: u64,
     seed: u64,
-) -> SampleResult {
+) -> Result<SampleResult, EngineError> {
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
     if shots == 0 || probabilities.is_empty() {
-        return SampleResult { counts, shots };
+        return Ok(SampleResult { counts, shots });
     }
 
     let outcomes: Vec<(&String, f64)> = probabilities.iter().map(|(k, v)| (k, *v)).collect();
@@ -174,7 +178,10 @@ pub fn sample_counts_from_probabilities(
     }
 
     let mut rng = SamplingRng::new(seed);
-    for _ in 0..shots {
+    for shot in 0..shots {
+        if shot % SHOTS_PER_CANCEL_CHECK == 0 {
+            crate::cancel::check()?;
+        }
         let r = rng.uniform();
         let label = cumulative
             .iter()
@@ -184,7 +191,7 @@ pub fn sample_counts_from_probabilities(
         *counts.entry(label).or_insert(0) += 1;
     }
 
-    SampleResult { counts, shots }
+    Ok(SampleResult { counts, shots })
 }
 
 /// Project an MPS state to a dense statevector and sample terminal measurements.
@@ -202,11 +209,7 @@ pub fn sample_terminal_measurements(
         measures,
         classical_bit_count,
     )?;
-    Ok(sample_counts_from_probabilities(
-        &probabilities,
-        shots,
-        seed,
-    ))
+    sample_counts_from_probabilities(&probabilities, shots, seed)
 }
 
 #[cfg(test)]
@@ -253,6 +256,24 @@ mod tests {
         assert!(!sample.counts.contains_key("10"));
     }
 
+    /// The client goes while the shots are drawn: 10^12 of them would take
+    /// hours, so this returns only because the loop looks.
+    #[test]
+    fn a_cancelled_terminal_sampling_stops() {
+        let probs = BTreeMap::from([("0".to_string(), 0.5), ("1".to_string(), 0.5)]);
+        let (guard, flag) = crate::cancel::OnDrop::new();
+        let client = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(guard);
+        });
+        let err = crate::cancel::run(flag, || {
+            sample_counts_from_probabilities(&probs, 1_000_000_000_000, 7)
+        })
+        .expect_err("cancelled");
+        client.join().expect("client");
+        assert!(err.to_string().contains(crate::cancel::CANCELLED), "{err}");
+    }
+
     #[test]
     fn snapped_cpu_and_gpu_statevectors_share_counts() {
         let measures = vec![MeasureParams { qubit: 0, cbit: 0 }];
@@ -267,8 +288,8 @@ mod tests {
         let gpu_probs = compute_outcome_probabilities(&gpu, 1, &measures, 1).expect("gpu");
         let cpu_probs = compute_outcome_probabilities(&cpu, 1, &measures, 1).expect("cpu");
         assert_eq!(gpu_probs, cpu_probs);
-        let gpu_counts = sample_counts_from_probabilities(&gpu_probs, 256, 99);
-        let cpu_counts = sample_counts_from_probabilities(&cpu_probs, 256, 99);
+        let gpu_counts = sample_counts_from_probabilities(&gpu_probs, 256, 99).expect("gpu");
+        let cpu_counts = sample_counts_from_probabilities(&cpu_probs, 256, 99).expect("cpu");
         assert_eq!(gpu_counts, cpu_counts);
     }
 
@@ -281,7 +302,9 @@ mod tests {
             .map(|(k, p)| (k.to_string(), p))
             .collect();
         let table: Vec<(String, f64)> = probs.iter().map(|(k, p)| (k.clone(), *p)).collect();
-        let ours = sample_counts_from_probabilities(&probs, 4096, 0x5eed).counts;
+        let ours = sample_counts_from_probabilities(&probs, 4096, 0x5eed)
+            .expect("sample")
+            .counts;
         let replay = wqc_stark_engine::sample_counts_from_probabilities(&table, 4096, 0x5eed);
         assert_eq!(ours, replay);
     }
