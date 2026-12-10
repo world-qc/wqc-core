@@ -43,32 +43,44 @@ pub fn distribution_stark_status_trajectory_air_zk_linked() -> DistributionProof
     }
 }
 
+/// One witness per statevector a MEASURE drew from: the statevector as
+/// reached, whose marginals the shot drew (zk-STARK.md §7.1), with the
+/// marginals of its 1e-4 grid as the reference the marginal AIR proves.
+/// Statevectors that differ off the grid share a digest, so the key also
+/// holds the drawn marginals.
 fn collect_marginal_witnesses(
     trace: &TrajectoryTrace,
     qubit_count: u32,
 ) -> (Vec<TrajectoryMarginalWitness>, String) {
-    let mut by_key: BTreeMap<(String, u32), TrajectoryMarginalWitness> = BTreeMap::new();
+    type WitnessKey = (String, u32, u64, u64);
+    let mut by_key: BTreeMap<WitnessKey, TrajectoryMarginalWitness> = BTreeMap::new();
     let mut unitary_link = String::new();
 
     for shot in &trace.traces {
         for (measure_index, m) in shot.measures.iter().enumerate() {
-            let canonical = canonicalize_terminal_statevector(&m.pre_measure_statevector);
-            let digest = calculate_terminal_statevector_digest(&canonical);
-            let (reference_p0, reference_p1) =
-                z_marginal_from_statevector(&canonical, m.qubit, qubit_count as usize)
-                    .unwrap_or((m.p0, m.p1));
+            let digest = calculate_terminal_statevector_digest(&m.pre_measure_statevector);
             if unitary_link.is_empty() && shot.shot_index == 0 && measure_index == 0 {
                 unitary_link = digest.clone();
             }
-            by_key
-                .entry((digest.clone(), m.qubit as u32))
-                .or_insert_with(|| TrajectoryMarginalWitness {
+            let key = (
+                digest.clone(),
+                m.qubit as u32,
+                m.p0.to_bits(),
+                m.p1.to_bits(),
+            );
+            by_key.entry(key).or_insert_with(|| {
+                let canonical = canonicalize_terminal_statevector(&m.pre_measure_statevector);
+                let (reference_p0, reference_p1) =
+                    z_marginal_from_statevector(&canonical, m.qubit, qubit_count as usize)
+                        .unwrap_or((m.p0, m.p1));
+                TrajectoryMarginalWitness {
                     qubit: m.qubit as u32,
                     reference_p0,
                     reference_p1,
-                    pre_measure_statevector: canonical,
+                    pre_measure_statevector: m.pre_measure_statevector.clone(),
                     pre_measure_statevector_digest: digest,
-                });
+                }
+            });
         }
     }
 
@@ -96,8 +108,8 @@ pub fn build_trajectory_segment(
                 .measures
                 .iter()
                 .map(|m| {
-                    let canonical = canonicalize_terminal_statevector(&m.pre_measure_statevector);
-                    let digest = calculate_terminal_statevector_digest(&canonical);
+                    // The digest quantizes to the 1e-4 grid itself.
+                    let digest = calculate_terminal_statevector_digest(&m.pre_measure_statevector);
                     TrajectoryMeasureEvent {
                         gate_index: m.gate_index as u32,
                         qubit: m.qubit as u32,
@@ -160,10 +172,13 @@ mod tests {
             .filter(|(basis, _)| basis & 1 == 0)
             .map(|(_, (re, im))| re * re + im * im)
             .sum();
+        // The shot draws from the state reached, not from its 1e-4 grid.
+        assert_eq!(raw.p0, raw_p0);
+        let canonical = canonicalize_terminal_statevector(&raw.pre_measure_statevector);
+        let (grid_p0, _) = z_marginal_from_statevector(&canonical, 0, 2).expect("marginal");
         assert!(
-            (raw.p0 - raw_p0).abs() > 1e-5,
-            "fixture must sit off the canonical grid (raw {raw_p0}, recorded {})",
-            raw.p0
+            (grid_p0 - raw_p0).abs() > 1e-5,
+            "fixture must sit off the canonical grid (raw {raw_p0}, grid {grid_p0})"
         );
 
         let segment = build_trajectory_segment(&trace, 2, 11, 4, "spec".into());
@@ -174,6 +189,115 @@ mod tests {
         let (_, tail) = wqc_stark_engine::split_trajectory_tail(&proof).expect("split");
         let (payload, marker) = tail.expect("tail");
         decode_and_verify_trajectory_tail(payload, marker).expect("verify");
+    }
+
+    /// F-058: at 12 qubits the 1e-4 grid moves p0 by 0.003. A MEASURE draws
+    /// from cos²(θ/2), and the proof, zk tail included, still verifies.
+    #[test]
+    fn wide_measure_draws_the_exact_marginal_and_verifies() {
+        use wqc_stark_engine::air::shot_sampling::evaluate_trajectory_shot_sampling_constraints;
+        use wqc_stark_engine::air::trajectory::evaluate_trajectory_marginal_constraints;
+
+        let n = 12;
+        let theta = 1.68f64;
+        let mut gates = vec![Gate::RY(0, theta)];
+        gates.extend((1..n).map(Gate::H));
+        gates.push(Gate::MEASURE(MeasureParams { qubit: 0, cbit: 0 }));
+        gates.push(Gate::MEASURE(MeasureParams { qubit: 1, cbit: 1 }));
+        let (_, trace) =
+            sample_mid_circuit_measurements_with_trace(&gates, n, 2, 3, 5, None).expect("trace");
+        let exact_p0 = (theta / 2.0).cos().powi(2);
+        let first = &trace.traces[0].measures[0];
+        assert!(
+            (first.p0 - exact_p0).abs() < 1e-12,
+            "p0 {} exact {exact_p0}",
+            first.p0
+        );
+        let canonical = canonicalize_terminal_statevector(&first.pre_measure_statevector);
+        let (grid_p0, grid_p1) = z_marginal_from_statevector(&canonical, 0, n).expect("marginal");
+        assert!((grid_p0 / (grid_p0 + grid_p1) - exact_p0).abs() > 1e-3);
+
+        let segment = build_trajectory_segment(&trace, n as u32, 5, 3, "spec".into());
+        assert!(evaluate_trajectory_marginal_constraints(&segment));
+        assert!(evaluate_trajectory_shot_sampling_constraints(&segment));
+        assert!(segment_supports_trajectory_zk(&segment));
+        let bundle = generate_trajectory_stark_bundle("sub-wide", &segment, "").expect("zk prove");
+        let mut proof = append_trajectory_tail(Vec::new(), &segment);
+        proof = append_trajectory_stark_tail(proof, &bundle);
+        let (_, tail) = wqc_stark_engine::split_trajectory_tail(&proof).expect("split");
+        let (payload, marker) = tail.expect("tail");
+        decode_and_verify_trajectory_tail(payload, marker).expect("verify");
+    }
+
+    /// F-058 at the width the finding names: at 20 qubits and θ = 1.145 the
+    /// 1e-4 grid moves p0 by more than 0.03; the draw is from cos²(θ/2).
+    #[test]
+    fn twenty_qubit_measure_draws_the_exact_marginal() {
+        let n = 20;
+        let theta = 1.145f64;
+        let mut gates = vec![Gate::RY(0, theta)];
+        gates.extend((1..n).map(Gate::H));
+        gates.push(Gate::MEASURE(MeasureParams { qubit: 0, cbit: 0 }));
+        gates.push(Gate::X(1));
+        gates.push(Gate::MEASURE(MeasureParams { qubit: 1, cbit: 1 }));
+        let (_, trace) =
+            sample_mid_circuit_measurements_with_trace(&gates, n, 2, 1, 9, None).expect("trace");
+        let first = &trace.traces[0].measures[0];
+        let exact_p0 = (theta / 2.0).cos().powi(2);
+        assert!(
+            (first.p0 - exact_p0).abs() < 1e-10,
+            "p0 {} exact {exact_p0}",
+            first.p0
+        );
+        let canonical = canonicalize_terminal_statevector(&first.pre_measure_statevector);
+        let (grid_p0, grid_p1) = z_marginal_from_statevector(&canonical, 0, n).expect("marginal");
+        assert!((grid_p0 / (grid_p0 + grid_p1) - exact_p0).abs() > 0.03);
+    }
+
+    /// Two shots reach states with one digest but marginals 3e-4 apart. Each
+    /// needs its own witness: keyed by digest and qubit alone, the second
+    /// shot's honest marginal would match no witness.
+    #[test]
+    fn states_sharing_a_digest_keep_one_witness_each() {
+        use crate::mid_circuit::{TrajectoryMeasureEvent as Event, TrajectoryShotTrace as Shot};
+        use wqc_stark_engine::air::trajectory::evaluate_trajectory_marginal_constraints;
+
+        let shot = |index: u64, a: f64| {
+            let b = ((1.0 - 128.0 * a * a) / 128.0).sqrt();
+            let sv: Vec<(f64, f64)> = (0..256)
+                .map(|basis| if basis & 1 == 0 { (a, 0.0) } else { (b, 0.0) })
+                .collect();
+            let (p0, p1) = z_marginal_from_statevector(&sv, 0, 8).expect("marginal");
+            Shot {
+                shot_index: index,
+                shot_seed: 100 + index,
+                final_outcome: "0".into(),
+                classical_bits: vec![0],
+                measures: vec![Event {
+                    gate_index: 0,
+                    qubit: 0,
+                    cbit: 0,
+                    p0,
+                    p1,
+                    outcome: 0,
+                    pre_measure_statevector: sv,
+                }],
+            }
+        };
+        let trace = TrajectoryTrace {
+            shots: 2,
+            traces: vec![shot(0, 0.062520), shot(1, 0.062540)],
+        };
+        let (m0, m1) = (&trace.traces[0].measures[0], &trace.traces[1].measures[0]);
+        assert_eq!(
+            calculate_terminal_statevector_digest(&m0.pre_measure_statevector),
+            calculate_terminal_statevector_digest(&m1.pre_measure_statevector)
+        );
+        assert!((m0.p0 - m1.p0).abs() > 1e-4);
+
+        let segment = build_trajectory_segment(&trace, 8, 100, 2, "spec".into());
+        assert_eq!(segment.marginal_witnesses.len(), 2);
+        assert!(evaluate_trajectory_marginal_constraints(&segment));
     }
 
     /// A RESET before a random measurement keeps the trajectory proof valid:

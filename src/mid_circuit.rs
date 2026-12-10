@@ -2,9 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use wqc_stark_engine::{
-    canonicalize_terminal_statevector, z_marginal_from_statevector, SamplingRng,
-};
+use wqc_stark_engine::{z_marginal_from_statevector, SamplingRng};
 
 use crate::engine::{EngineError, Gate, MeasureParams};
 use crate::noise::NoiseModel;
@@ -336,12 +334,13 @@ fn simulate_one_shot_with_trace(
             Gate::MEASURE(spec) => {
                 let pre_measure_statevector: Vec<(f64, f64)> =
                     state.state.iter().map(|amp| (amp.re, amp.im)).collect();
-                // The trajectory witness stores this vector on the 1e-4 digest
-                // grid and the verifier allows only 1e-5 between shot p0/p1 and
-                // that witness. Sample and record the marginal of the same grid.
-                let canonical = canonicalize_terminal_statevector(&pre_measure_statevector);
-                let (p0, p1) = z_marginal_from_statevector(&canonical, spec.qubit, qubit_count)
-                    .unwrap_or_else(|| z_marginal(&state, spec.qubit));
+                // Draw from the marginal of the state reached, not of its 1e-4
+                // digest grid: on the grid, p0 drifts by up to 0.04 at 20
+                // qubits (zk-STARK.md §7.1). The trajectory witness carries
+                // this vector, and the verifier recomputes this marginal from it.
+                let (p0, p1) =
+                    z_marginal_from_statevector(&pre_measure_statevector, spec.qubit, qubit_count)
+                        .unwrap_or_else(|| z_marginal(&state, spec.qubit));
                 let outcome = if rng.uniform() < p0 / (p0 + p1).max(1e-30) {
                     0
                 } else {
@@ -958,9 +957,9 @@ mod tests {
         assert_eq!(first.gate_index, 1);
         assert_eq!(first.qubit, 0);
         assert_eq!(first.cbit, 0);
-        let canonical = canonicalize_terminal_statevector(&first.pre_measure_statevector);
         let (expected_p0, expected_p1) =
-            z_marginal_from_statevector(&canonical, first.qubit, 2).expect("marginal");
+            z_marginal_from_statevector(&first.pre_measure_statevector, first.qubit, 2)
+                .expect("marginal");
         assert_eq!(first.p0, expected_p0);
         assert_eq!(first.p1, expected_p1);
         assert!((first.p0 - 0.5).abs() < 1e-4, "p0={}", first.p0);
