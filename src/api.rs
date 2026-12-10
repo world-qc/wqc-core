@@ -845,12 +845,20 @@ pub const NOISY_TERMINAL_SAMPLES: &str = "NOISY_TERMINAL_SAMPLES";
 /// reference's, disagree.
 pub const SAMPLING_RNG_CHACHA20: &str = "SAMPLING_RNG_CHACHA20";
 
+/// Executor capability listed with the gates: a mid-circuit MEASURE draws
+/// from the marginal of the state reached (zk-STARK.md §7.1), and the
+/// trajectory witness carries that state. An older core drew from the
+/// marginal of the state on the 1e-4 grid, which returns other counts for the
+/// same seed and a proof an older verifier refuses.
+pub const MEASURE_EXACT_MARGINAL: &str = "MEASURE_EXACT_MARGINAL";
+
 /// Returns supported gates for orchestrator discovery, then capabilities.
 pub async fn get_supported_gates() -> Json<Vec<String>> {
     use strum::IntoEnumIterator;
     let mut gates: Vec<String> = crate::engine::Gate::iter().map(|g| g.to_string()).collect();
     gates.push(NOISY_TERMINAL_SAMPLES.to_string());
     gates.push(SAMPLING_RNG_CHACHA20.to_string());
+    gates.push(MEASURE_EXACT_MARGINAL.to_string());
     gates.push(NETWORK_GATE_SPLIT.to_string());
     Json(gates)
 }
@@ -1189,6 +1197,7 @@ mod tests {
         for name in [
             "NOISY_TERMINAL_SAMPLES",
             "SAMPLING_RNG_CHACHA20",
+            "MEASURE_EXACT_MARGINAL",
             "NETWORK_GATE_SPLIT",
         ] {
             assert!(gates.iter().any(|g| g == name), "{name}: {gates:?}");
