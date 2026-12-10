@@ -177,18 +177,25 @@ pub fn sample_counts_from_probabilities(
         cumulative.push((*label, acc));
     }
 
+    // Count by outcome index and name the outcomes once at the end: a shot
+    // then costs a draw and a scan, with no allocation.
+    let mut tally = vec![0u64; cumulative.len()];
     let mut rng = SamplingRng::new(seed);
     for shot in 0..shots {
         if shot % SHOTS_PER_CANCEL_CHECK == 0 {
             crate::cancel::check()?;
         }
         let r = rng.uniform();
-        let label = cumulative
+        let index = cumulative
             .iter()
-            .find(|(_, c)| r <= *c)
-            .map(|(label, _)| (*label).clone())
-            .unwrap_or_else(|| cumulative.last().unwrap().0.clone());
-        *counts.entry(label).or_insert(0) += 1;
+            .position(|(_, c)| r <= *c)
+            .unwrap_or(cumulative.len() - 1);
+        tally[index] += 1;
+    }
+    for ((label, _), n) in cumulative.iter().zip(tally) {
+        if n > 0 {
+            counts.insert((*label).clone(), n);
+        }
     }
 
     Ok(SampleResult { counts, shots })
