@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: WQC Core Compute HTTP API
-  version: 0.4.0
+  version: 0.3.1
   description: |
     Internal HTTP JSON API of the `wqc-core` prover process. This file is the
     source of truth for request and response shapes.
@@ -610,14 +610,14 @@ components:
           description: Required and must be >= 1 for `sample_counts`
         sample_seed:
           type: integer
-          format: uint64
           minimum: 0
           maximum: 18446744073709551615
           nullable: true
           description: |
             Required for `sample_counts`. Issued by the orchestrator so every
             worker reproduces the same histogram. Unsigned 64-bit: a seed at
-            or above 2^63 is valid (zk-STARK.md §7.1).
+            or above 2^63 is valid (zk-STARK.md §7.1). A value above 2^53 loses
+            precision in a JavaScript number.
         observables:
           type: array
           description: Required for `expectation`

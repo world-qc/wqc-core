@@ -229,6 +229,77 @@ mod tests {
         decode_and_verify_trajectory_tail(payload, marker).expect("verify");
     }
 
+    /// F-058 at the width the finding names: at 20 qubits and θ = 1.145 the
+    /// 1e-4 grid moves p0 by more than 0.03; the draw is from cos²(θ/2).
+    #[test]
+    fn twenty_qubit_measure_draws_the_exact_marginal() {
+        let n = 20;
+        let theta = 1.145f64;
+        let mut gates = vec![Gate::RY(0, theta)];
+        gates.extend((1..n).map(Gate::H));
+        gates.push(Gate::MEASURE(MeasureParams { qubit: 0, cbit: 0 }));
+        gates.push(Gate::X(1));
+        gates.push(Gate::MEASURE(MeasureParams { qubit: 1, cbit: 1 }));
+        let (_, trace) =
+            sample_mid_circuit_measurements_with_trace(&gates, n, 2, 1, 9, None).expect("trace");
+        let first = &trace.traces[0].measures[0];
+        let exact_p0 = (theta / 2.0).cos().powi(2);
+        assert!(
+            (first.p0 - exact_p0).abs() < 1e-10,
+            "p0 {} exact {exact_p0}",
+            first.p0
+        );
+        let canonical = canonicalize_terminal_statevector(&first.pre_measure_statevector);
+        let (grid_p0, grid_p1) = z_marginal_from_statevector(&canonical, 0, n).expect("marginal");
+        assert!((grid_p0 / (grid_p0 + grid_p1) - exact_p0).abs() > 0.03);
+    }
+
+    /// Two shots reach states with one digest but marginals 3e-4 apart. Each
+    /// needs its own witness: keyed by digest and qubit alone, the second
+    /// shot's honest marginal would match no witness.
+    #[test]
+    fn states_sharing_a_digest_keep_one_witness_each() {
+        use crate::mid_circuit::{TrajectoryMeasureEvent as Event, TrajectoryShotTrace as Shot};
+        use wqc_stark_engine::air::trajectory::evaluate_trajectory_marginal_constraints;
+
+        let shot = |index: u64, a: f64| {
+            let b = ((1.0 - 128.0 * a * a) / 128.0).sqrt();
+            let sv: Vec<(f64, f64)> = (0..256)
+                .map(|basis| if basis & 1 == 0 { (a, 0.0) } else { (b, 0.0) })
+                .collect();
+            let (p0, p1) = z_marginal_from_statevector(&sv, 0, 8).expect("marginal");
+            Shot {
+                shot_index: index,
+                shot_seed: 100 + index,
+                final_outcome: "0".into(),
+                classical_bits: vec![0],
+                measures: vec![Event {
+                    gate_index: 0,
+                    qubit: 0,
+                    cbit: 0,
+                    p0,
+                    p1,
+                    outcome: 0,
+                    pre_measure_statevector: sv,
+                }],
+            }
+        };
+        let trace = TrajectoryTrace {
+            shots: 2,
+            traces: vec![shot(0, 0.062520), shot(1, 0.062540)],
+        };
+        let (m0, m1) = (&trace.traces[0].measures[0], &trace.traces[1].measures[0]);
+        assert_eq!(
+            calculate_terminal_statevector_digest(&m0.pre_measure_statevector),
+            calculate_terminal_statevector_digest(&m1.pre_measure_statevector)
+        );
+        assert!((m0.p0 - m1.p0).abs() > 1e-4);
+
+        let segment = build_trajectory_segment(&trace, 8, 100, 2, "spec".into());
+        assert_eq!(segment.marginal_witnesses.len(), 2);
+        assert!(evaluate_trajectory_marginal_constraints(&segment));
+    }
+
     /// A RESET before a random measurement keeps the trajectory proof valid:
     /// the verifier replays the shot's RNG once per MEASURE, so RESET must
     /// not draw from that stream.
