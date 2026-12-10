@@ -405,7 +405,22 @@ mod tests {
         assert!(format_trajectory_json(&stark_traces).contains(r#""trajectory""#));
         assert_eq!(segment.traces.len(), 2);
         assert!(segment_supports_trajectory_zk(&segment));
-        assert!(!segment.unitary_link_digest.is_empty());
+        // The link digest is the state before shot 0's first MEASURE, and
+        // each event carries the digest of its own pre-measure state.
+        assert_eq!(
+            segment.unitary_link_digest,
+            calculate_terminal_statevector_digest(
+                &trace.traces[0].measures[0].pre_measure_statevector
+            )
+        );
+        for (shot, segment_shot) in trace.traces.iter().zip(&segment.traces) {
+            for (m, event) in shot.measures.iter().zip(&segment_shot.measures) {
+                assert_eq!(
+                    event.pre_measure_statevector_digest,
+                    calculate_terminal_statevector_digest(&m.pre_measure_statevector)
+                );
+            }
+        }
         assert!(!segment.marginal_witnesses.is_empty());
     }
 
