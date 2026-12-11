@@ -446,18 +446,23 @@ mod integration_tests {
         assert!(is_unitary_trajectory_leaf_compose(&proof_bytes));
     }
 
-    /// Proves, at the normal level, a circuit that measures `measures` qubits
-    /// one after another, each MEASURE branching the next state, and returns
-    /// the proof bytes with the number of distinct states its trajectory
-    /// proves.
-    fn branching_trajectory_proof(measures: usize, shots: u64) -> (Vec<u8>, usize) {
+    /// Proves, at `level`, an `n`-qubit circuit that measures `measures`
+    /// qubits one after another, each MEASURE branching the next state, and
+    /// returns the proof bytes with the number of distinct states its
+    /// trajectory proves.
+    fn branching_trajectory_proof(
+        n: usize,
+        measures: usize,
+        shots: u64,
+        level: &str,
+    ) -> (Vec<u8>, usize) {
         use crate::engine::{Gate, IfParams};
         use crate::mid_circuit::{
             extract_unitary_gates_for_proof, sample_mid_circuit_measurements_with_trace,
         };
         use crate::trajectory_proof::build_trajectory_segment;
 
-        let n = measures + 1;
+        assert!(n > measures, "the last MEASURE needs a target qubit");
         let mut gates: Vec<Gate> = (0..measures).map(Gate::H).collect();
         for q in 0..measures {
             gates.push(Gate::MEASURE(MeasureParams { qubit: q, cbit: q }));
@@ -498,7 +503,7 @@ mod integration_tests {
                 None,
                 Some(&trajectory),
                 None,
-                "normal",
+                level,
             )
             .unwrap_or_else(|e| panic!("{states} states: proof: {e}"));
         assert!(prover.verify_proof(&proof), "{states} states: verify");
@@ -519,7 +524,8 @@ mod integration_tests {
             is_unitary_trajectory_leaf_compose,
         };
         for (measures, shots, zk) in [(5, 256, true), (6, 256, false)] {
-            let (bytes, states) = branching_trajectory_proof(measures, shots);
+            let (bytes, states) =
+                branching_trajectory_proof(measures + 1, measures, shots, "normal");
             let encoded = build_encoded_leaf_pcs_bundle_from_child(&bytes)
                 .unwrap_or_else(|e| panic!("{states} states: leaf PCS: {e}"));
             assert!(
@@ -536,6 +542,39 @@ mod integration_tests {
                 zk,
                 "{states} states"
             );
+        }
+    }
+
+    /// At `high` and `ultra` a leaf proof opens enough FRI queries that its
+    /// FriFold steps exceed one nested group STARK (256). The host-only marker
+    /// that carries them must still build, read back and verify.
+    #[test]
+    fn high_and_ultra_trajectories_give_a_verified_leaf_pcs_bundle() {
+        use wqc_stark_engine::plonky3_stark::recursion::FRI_FOLD_GROUP_MAX_STEPS;
+        use wqc_stark_engine::{
+            build_encoded_leaf_pcs_bundle_from_child, decode_leaf_pcs_bundle_bytes,
+            verify_leaf_pcs_bundle,
+        };
+        // Wide states (unitary leaf) and many shots (trajectory leaf).
+        for (n, shots, level) in [(9, 64, "high"), (8, 64, "ultra"), (2, 256, "ultra")] {
+            let (bytes, _) = branching_trajectory_proof(n, 1, shots, level);
+            let case = format!("{n} qubits, {shots} shots, {level}");
+            let encoded = build_encoded_leaf_pcs_bundle_from_child(&bytes)
+                .unwrap_or_else(|e| panic!("{case}: leaf PCS: {e}"));
+            let bundle = decode_leaf_pcs_bundle_bytes(&encoded)
+                .unwrap_or_else(|| panic!("{case}: the leaf PCS bundle does not read back"));
+            let max_steps = bundle
+                .certs
+                .iter()
+                .filter_map(|c| c.fri_fold_groups.fold_ys.as_ref())
+                .map(|g| g.step_count as usize)
+                .max();
+            assert!(
+                max_steps > Some(FRI_FOLD_GROUP_MAX_STEPS),
+                "{case}: {max_steps:?} FriFold steps"
+            );
+            verify_leaf_pcs_bundle(&bytes, &bundle)
+                .unwrap_or_else(|e| panic!("{case}: leaf PCS verify: {e}"));
         }
     }
 
