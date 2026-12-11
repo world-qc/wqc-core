@@ -446,6 +446,99 @@ mod integration_tests {
         assert!(is_unitary_trajectory_leaf_compose(&proof_bytes));
     }
 
+    /// Proves, at the normal level, a circuit that measures `measures` qubits
+    /// one after another, each MEASURE branching the next state, and returns
+    /// the proof bytes with the number of distinct states its trajectory
+    /// proves.
+    fn branching_trajectory_proof(measures: usize, shots: u64) -> (Vec<u8>, usize) {
+        use crate::engine::{Gate, IfParams};
+        use crate::mid_circuit::{
+            extract_unitary_gates_for_proof, sample_mid_circuit_measurements_with_trace,
+        };
+        use crate::trajectory_proof::build_trajectory_segment;
+
+        let n = measures + 1;
+        let mut gates: Vec<Gate> = (0..measures).map(Gate::H).collect();
+        for q in 0..measures {
+            gates.push(Gate::MEASURE(MeasureParams { qubit: q, cbit: q }));
+            gates.push(Gate::IF(IfParams {
+                cbit: q,
+                value: 1,
+                gate: Box::new(Gate::X(measures)),
+            }));
+        }
+        let (sample, trace) =
+            sample_mid_circuit_measurements_with_trace(&gates, n, measures, shots, 7, None)
+                .expect("trajectory sample");
+        let output_hash = calculate_sample_result_hash(&sample);
+        let spec_hash = crate::distribution_proof::calculate_measurement_spec_hash(
+            &crate::mid_circuit::collect_measures(&gates),
+        );
+        let trajectory =
+            build_trajectory_segment(&trace, n as u32, 7, shots, spec_hash).expect("segment");
+        let states = trajectory.marginal_witnesses.len();
+
+        let mut workspace = ContractionWorkspace::try_allocate(n, 2).expect("allocate");
+        let mut unitary_circuit = Circuit::new(n);
+        for gate in extract_unitary_gates_for_proof(&gates) {
+            unitary_circuit.add(gate).expect("unitary gate");
+        }
+        let execution_trace = unitary_circuit
+            .execute_with_trace(workspace.register_mut())
+            .expect("unitary trace");
+        let prover = StarkProver;
+        let proof = prover
+            .generate_proof(
+                "circuit-branch",
+                "sub-branch",
+                "node-1",
+                "0",
+                &output_hash,
+                &execution_trace,
+                None,
+                Some(&trajectory),
+                None,
+                "normal",
+            )
+            .unwrap_or_else(|e| panic!("{states} states: proof: {e}"));
+        assert!(prover.verify_proof(&proof), "{states} states: verify");
+        let bytes = general_purpose::STANDARD
+            .decode(&proof.stark_proof_b64)
+            .expect("b64");
+        (bytes, states)
+    }
+
+    /// A trajectory with more distinct states than a leaf PCS bundle has
+    /// certificates for is proved without the zk tail, and its leaf PCS
+    /// bundle still reads back. Under the cap it is proved in zk as before.
+    #[test]
+    fn many_trajectory_states_still_give_a_readable_leaf_pcs_bundle() {
+        use wqc_stark_engine::air::trajectory::trajectory_marginal_zk_max_witnesses;
+        use wqc_stark_engine::{
+            build_encoded_leaf_pcs_bundle_from_child, decode_leaf_pcs_bundle_bytes,
+            is_unitary_trajectory_leaf_compose,
+        };
+        for (measures, shots, zk) in [(5, 256, true), (6, 256, false)] {
+            let (bytes, states) = branching_trajectory_proof(measures, shots);
+            let encoded = build_encoded_leaf_pcs_bundle_from_child(&bytes)
+                .unwrap_or_else(|e| panic!("{states} states: leaf PCS: {e}"));
+            assert!(
+                decode_leaf_pcs_bundle_bytes(&encoded).is_some(),
+                "{states} states: the leaf PCS bundle does not read back"
+            );
+            assert_eq!(
+                states <= trajectory_marginal_zk_max_witnesses(true),
+                zk,
+                "{states} states"
+            );
+            assert_eq!(
+                is_unitary_trajectory_leaf_compose(&bytes),
+                zk,
+                "{states} states"
+            );
+        }
+    }
+
     #[test]
     fn mid_circuit_compose_rejects_tampered_transcript() {
         use crate::engine::{Gate, IfParams};
