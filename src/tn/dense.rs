@@ -2,11 +2,10 @@
 //! (`2^N` complex amplitudes). This is the reference TN executor until bond-truncated MPS / GPU paths land.
 
 use crate::engine::{EngineError, Gate};
-use crate::memory_budget::max_wqc_memory_bytes_from_total;
+use crate::memory_budget::{host_total_memory_bytes, max_wqc_memory_bytes_from_total};
 use ndarray::Array1;
 use num_complex::Complex64;
 use rayon::prelude::*;
-use sysinfo::System;
 
 /// Rank-N product-state tensor `|ψ⟩` with one physical index per qubit wire (dim 2 each).
 pub struct DenseTnState {
@@ -22,19 +21,14 @@ impl DenseTnState {
         }
 
         let required_memory = (1u64 << qubit_count).saturating_mul(16);
-        if !cfg!(test) {
-            let mut sys = System::new_all();
-            sys.refresh_memory();
-
-            let total_memory = sys.total_memory();
-            if total_memory > 0 {
-                let budget = max_wqc_memory_bytes_from_total(total_memory);
-                if required_memory > budget {
-                    return Err(EngineError::InsufficientMemory {
-                        required: required_memory,
-                        available: budget,
-                    });
-                }
+        let total_memory = host_total_memory_bytes();
+        if total_memory > 0 {
+            let budget = max_wqc_memory_bytes_from_total(total_memory);
+            if required_memory > budget {
+                return Err(EngineError::InsufficientMemory {
+                    required: required_memory,
+                    available: budget,
+                });
             }
         }
 

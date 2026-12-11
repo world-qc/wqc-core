@@ -413,7 +413,7 @@ mod tests {
             build_terminal_distribution_segment(workspace.register_mut(), &measures, 1, 256, 99)
                 .expect("segment");
         let probabilities: BTreeMap<String, f64> = segment.probabilities.into_iter().collect();
-        let replay = sample_counts_from_probabilities(&probabilities, 256, 99);
+        let replay = sample_counts_from_probabilities(&probabilities, 256, 99).expect("sample");
         assert_eq!(sample.counts, replay.counts);
     }
 }

@@ -13,6 +13,22 @@ pub const HOST_MEMORY_RESERVE_LARGE_GIB: u64 = 2;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
+/// Total physical RAM (bytes), read once: it does not change, and every shot of
+/// a per-shot sampler asks. Reads the memory only. `System::new_all` also lists
+/// every process of the host, which took 8 ms a shot on a desktop.
+pub fn host_total_memory_bytes() -> u64 {
+    static TOTAL: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *TOTAL.get_or_init(read_total_memory_bytes)
+}
+
+fn read_total_memory_bytes() -> u64 {
+    #[cfg(test)]
+    tests::READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    sys.total_memory()
+}
+
 /// Headroom to leave on the host (GiB).
 pub fn host_memory_reserve_gib(total_gib: u64) -> u64 {
     if total_gib >= HOST_MEMORY_RESERVE_THRESHOLD_GIB {
@@ -33,6 +49,20 @@ pub fn max_wqc_memory_bytes_from_total(total_bytes: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub(super) static READS: AtomicUsize = AtomicUsize::new(0);
+
+    /// A dense state is made for every shot, so making one must not read the
+    /// host again.
+    #[test]
+    fn many_dense_states_read_the_host_once() {
+        for _ in 0..100 {
+            crate::tn::dense::DenseTnState::try_new(2).expect("dense");
+        }
+        assert!(host_total_memory_bytes() > 0);
+        assert_eq!(READS.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn reserve_one_gib_below_sixteen() {
