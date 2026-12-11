@@ -513,6 +513,7 @@ mod integration_tests {
     /// bundle still reads back. Under the cap it is proved in zk as before.
     #[test]
     fn many_trajectory_states_still_give_a_readable_leaf_pcs_bundle() {
+        use wqc_stark_engine::air::trajectory::trajectory_marginal_zk_max_witnesses;
         use wqc_stark_engine::{
             build_encoded_leaf_pcs_bundle_from_child, decode_leaf_pcs_bundle_bytes,
             is_unitary_trajectory_leaf_compose,
@@ -525,7 +526,11 @@ mod integration_tests {
                 decode_leaf_pcs_bundle_bytes(&encoded).is_some(),
                 "{states} states: the leaf PCS bundle does not read back"
             );
-            assert_eq!(states <= 62, zk, "{states} states");
+            assert_eq!(
+                states <= trajectory_marginal_zk_max_witnesses(true),
+                zk,
+                "{states} states"
+            );
             assert_eq!(
                 is_unitary_trajectory_leaf_compose(&bytes),
                 zk,
