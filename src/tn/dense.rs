@@ -70,7 +70,7 @@ impl DenseTnState {
             Gate::CNOT(c, t) => self.apply_controlled(*c, *t, |v0, v1| (v1, v0)),
             Gate::CZ(c, t) => self.apply_controlled(*c, *t, |v0, v1| (v0, -v1)),
             Gate::RX(t, theta) => {
-                let (sin, cos) = (theta / 2.0).sin_cos();
+                let (sin, cos) = crate::fmath::sin_cos(theta / 2.0);
                 let cos_c = Complex64::new(cos, 0.0);
                 let n_i_sin_c = Complex64::new(0.0, -sin);
                 self.apply_unary(*t, |v0, v1| {
@@ -78,11 +78,11 @@ impl DenseTnState {
                 });
             }
             Gate::RY(t, theta) => {
-                let (sin, cos) = (theta / 2.0).sin_cos();
+                let (sin, cos) = crate::fmath::sin_cos(theta / 2.0);
                 self.apply_unary(*t, |v0, v1| (v0 * cos - v1 * sin, v0 * sin + v1 * cos));
             }
             Gate::RZ(t, theta) => {
-                let (sin, cos) = (theta / 2.0).sin_cos();
+                let (sin, cos) = crate::fmath::sin_cos(theta / 2.0);
                 let exp_p = Complex64::new(cos, -sin);
                 let exp_m = Complex64::new(cos, sin);
                 self.apply_unary(*t, |v0, v1| (v0 * exp_p, v1 * exp_m));

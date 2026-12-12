@@ -92,7 +92,7 @@ pub fn checked_svd(mut mat: DMatrix<Complex64>) -> Result<SVD<Complex64, Dyn, Dy
     let fro = mat.iter().map(|c| c.norm_sqr()).sum::<f64>().sqrt();
     let dust = fro * 1e-14;
     for c in mat.iter_mut() {
-        if c.norm() < dust {
+        if crate::fmath::norm(*c) < dust {
             *c = Complex64::new(0.0, 0.0);
         }
     }
@@ -174,7 +174,7 @@ pub fn jacobi_svd(a: &DMatrix<Complex64>) -> SVD<Complex64, Dyn, Dyn> {
                     .zip(w.column(q).iter())
                     .map(|(x, y)| x.conj() * y)
                     .sum();
-                let g = gamma.norm();
+                let g = crate::fmath::norm(gamma);
                 if g <= 1e-15 * (alpha * beta).sqrt() || g == 0.0 {
                     continue;
                 }
@@ -261,7 +261,8 @@ fn svd_reproduces(a: &DMatrix<Complex64>, svd: &SVD<Complex64, Dyn, Dyn>) -> boo
     for probe in 0..2u32 {
         let x = DMatrix::<Complex64>::from_fn(a.ncols(), 1, |j, _| {
             let t = (j as f64 + 1.0) * (0.754_877_666 + f64::from(probe) * 0.569_840_29);
-            Complex64::new(t.sin(), t.cos())
+            let (sin, cos) = crate::fmath::sin_cos(t);
+            Complex64::new(sin, cos)
         });
         let direct = a * &x;
         let mut inner = v_t.rows(0, k) * &x;
