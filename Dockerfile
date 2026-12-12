@@ -50,10 +50,10 @@ RUN set -eux; \
       export CXX_x86_64_unknown_linux_gnu=x86_64-linux-gnu-g++; \
       export AR_x86_64_unknown_linux_gnu=x86_64-linux-gnu-ar; \
       export CARGO_TERM_PROGRESS_WHEN=never; \
-      cargo build --release --target x86_64-unknown-linux-gnu --features "${WQC_FEATURES}"; \
+      cargo build --release --locked --target x86_64-unknown-linux-gnu --features "${WQC_FEATURES}"; \
       rm -f target/x86_64-unknown-linux-gnu/release/deps/wqc_core*; \
     else \
-      cargo build --release --features "${WQC_FEATURES}"; \
+      cargo build --release --locked --features "${WQC_FEATURES}"; \
       rm -f target/release/deps/wqc_core*; \
     fi
 
@@ -75,10 +75,10 @@ RUN set -eux; \
       export CXX_x86_64_unknown_linux_gnu=x86_64-linux-gnu-g++; \
       export AR_x86_64_unknown_linux_gnu=x86_64-linux-gnu-ar; \
       export CARGO_TERM_PROGRESS_WHEN=never; \
-      cargo build --release --target x86_64-unknown-linux-gnu --features "${WQC_FEATURES}"; \
+      cargo build --release --locked --target x86_64-unknown-linux-gnu --features "${WQC_FEATURES}"; \
       cp target/x86_64-unknown-linux-gnu/release/wqc-core /usr/local/bin/wqc-core; \
     else \
-      cargo build --release --features "${WQC_FEATURES}"; \
+      cargo build --release --locked --features "${WQC_FEATURES}"; \
       cp target/release/wqc-core /usr/local/bin/wqc-core; \
     fi; \
     cp Cargo.lock /Cargo.lock
