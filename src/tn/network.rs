@@ -1105,7 +1105,8 @@ mod tests {
     /// [`SMALL_SIDE`]. A vote rounds these to the 1e-6 grid, and a last bit
     /// that differs between platforms can move one across a grid boundary, so
     /// the bits must be the same on every platform a miner runs on. CI checks
-    /// them on Linux; run this on the others before a release.
+    /// them on Linux; run this on the others before a release. The CPU
+    /// backend only: WebGPU merges in f32 and is not spot-checked.
     fn platform_digest() -> String {
         use sha3::{Digest, Sha3_256};
         let mut h = Sha3_256::new();
@@ -1143,26 +1144,38 @@ mod tests {
     }
 
     /// `platform_digest` on macOS (aarch64) and Linux (aarch64, x86_64).
+    /// An update of `libm` or `nalgebra` may change these bits: take the
+    /// digest again on every platform a miner runs on before changing it.
     const PLATFORM_DIGEST: &str =
         "25ee7aad2bf5228cc8e8fe13a4a241018d7967f54e96c70c53393c5da00209d3";
 
     #[test]
     fn gemm_sums_each_entry_in_order_of_k() {
-        let (m, k, n) = (40, 90, 37);
         let entry = |i: usize, salt: f64| {
             let (s, c) = crate::fmath::sin_cos(i as f64 * 1.3 + salt);
             Complex64::new(s * 1e3, c * 1e-3)
         };
-        let a: Vec<Complex64> = (0..m * k).map(|i| entry(i, 0.2)).collect();
-        let b: Vec<Complex64> = (0..n * k).map(|i| entry(i, 0.9)).collect();
-        let got = matmul_transposed(&a, &b, m, k, n).expect("gemm");
-        let want = matmul_small_side(&a, &b, m, k, n);
-        assert!(m.min(n) * k > SMALL_SIDE);
-        for (g, w) in got.iter().zip(&want) {
-            assert_eq!(
-                (g.re.to_bits(), g.im.to_bits()),
-                (w.re.to_bits(), w.im.to_bits())
-            );
+        // Within one block; past GEMM_DEPTH, GEMM_COLS and GEMM_ROWS with
+        // ragged edges; a single row; a single column.
+        for (m, k, n) in [
+            (40, 90, 37),
+            (40, 600, 150),
+            (7, 257, 65),
+            (1, 1000, 200),
+            (200, 300, 1),
+        ] {
+            let a: Vec<Complex64> = (0..m * k).map(|i| entry(i, 0.2)).collect();
+            let b: Vec<Complex64> = (0..n * k).map(|i| entry(i, 0.9)).collect();
+            let got = matmul_transposed(&a, &b, m, k, n).expect("gemm");
+            let want = matmul_small_side(&a, &b, m, k, n);
+            assert!(m.min(n) * k > SMALL_SIDE, "({m}, {k}, {n})");
+            for (g, w) in got.iter().zip(&want) {
+                assert_eq!(
+                    (g.re.to_bits(), g.im.to_bits()),
+                    (w.re.to_bits(), w.im.to_bits()),
+                    "({m}, {k}, {n})"
+                );
+            }
         }
     }
 

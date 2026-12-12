@@ -60,6 +60,7 @@ is described in [wqc-docs `spec/architecture-current.md` §3](https://github.com
 | `WQC_SV_STARK_V2` | on | `0`, `false` or `off`: do not prove v2 (sv-stark) leaves. `/sysinfo` then reports no `sv_seconds_per_row`, so the node does not advertise them |
 | `WQC_SV_DYNAMIC` | on | `0`, `false` or `off`: report `sv_dynamic: false`, so the node does not advertise mid-circuit v2 leaves (capability bit 6) while still proving terminal ones |
 | `WQC_SV_THREADS` | all cores | Threads v2 leaves prove on (their own pool; the global pool stays at `RAYON_NUM_THREADS`) |
+| `WQC_GEMM_THREADS` | all cores | Threads the CPU contraction's GEMM runs on (its own pool; the sums are the same bits on any count) |
 | `RAYON_NUM_THREADS` | `1` | Worker threads for prove (lower on memory-constrained hosts) |
 
 Memory per slice: `≈ N · χ² · 32` bytes, at the χ the task names.
