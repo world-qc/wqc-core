@@ -48,4 +48,4 @@ jobs:
 
       - name: Known-answer tests
         working-directory: wqc-core
-        run: cargo test --release --locked --bin wqc-core -- amplitudes_are_the_same_bits_on_every_platform gemm_sums_each_entry_in_order_of_k fmath::
+        run: cargo test --release --locked --bin wqc-core -- amplitudes_are_the_same_bits_on_every_platform gemm_sums_each_entry_in_order_of_k fmath::tests
