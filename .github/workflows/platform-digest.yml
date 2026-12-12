@@ -1,0 +1,54 @@
+name: Platform digest
+
+# Votes snap to a 1e-6 grid, so v1 results must be the same bits on every
+# platform a miner is released for (wqc-miner release.yml). CI's "Build and
+# test" covers Linux x86_64; this runs the known-answer tests on the others.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  digest:
+    name: digest (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-11-arm, macos-15, macos-15-intel, ubuntu-24.04-arm]
+    steps:
+      - name: Checkout wqc-core
+        uses: actions/checkout@v4
+        with:
+          path: wqc-core
+
+      # Sibling layout satisfies Cargo.toml [patch] → ../wqc-stark-engine/wqc-stark-core
+      - name: Checkout wqc-stark-engine
+        uses: actions/checkout@v4
+        with:
+          repository: world-qc/wqc-stark-engine
+          path: wqc-stark-engine
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wqc-core
+
+      - name: Known-answer tests
+        working-directory: wqc-core
+        run: cargo test --release --locked --bin wqc-core -- amplitudes_are_the_same_bits_on_every_platform gemm_sums_each_entry_in_order_of_k fmath::tests

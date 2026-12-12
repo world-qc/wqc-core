@@ -16,7 +16,10 @@ num-complex = { version = "0.4", features = ["serde"] }
 sysinfo = "0.30"
 rayon = "1.8"
 # MPS bond truncation (SVD)
-nalgebra = "0.33"
+# libm-force: its RealField (sqrt aside) uses the libm crate, as src/fmath.rs does.
+nalgebra = { version = "0.33", features = ["libm-force"] }
+# Platform-independent sin, cos and hypot (src/fmath.rs).
+libm = "0.2"
 # zk-STARKs Engine Integration
 wqc-stark-engine = { git = "https://github.com/world-qc/wqc-stark-engine.git", branch = "main", package = "wqc-stark-core", features = ["plonky3-stark"] }
 # v2 (sv-stark) leaves: the prover the orchestrator's FFI verifier is built from.

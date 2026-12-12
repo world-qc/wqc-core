@@ -24,6 +24,7 @@ mod cancel;
 mod distribution_proof;
 mod engine;
 mod expectation;
+mod fmath;
 mod memory_budget;
 mod mid_circuit;
 mod noise;

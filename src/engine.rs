@@ -307,7 +307,8 @@ impl Gate {
             }
             Gate::RX(_, theta) | Gate::RY(_, theta) | Gate::RZ(_, theta) => {
                 // `(ctrl_active, p_cos, p_sin)` — callers take `(_, p_cos, p_sin)`.
-                (0.0, (theta / 2.0).cos(), (theta / 2.0).sin())
+                let (sin, cos) = crate::fmath::sin_cos(theta / 2.0);
+                (0.0, cos, sin)
             }
             _ => (0.0, 1.0, 0.0),
         }

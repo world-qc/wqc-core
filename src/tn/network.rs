@@ -31,7 +31,6 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::engine::{EngineError, Gate};
-use ndarray::ArrayView2;
 use num_complex::Complex64;
 use rayon::prelude::*;
 
@@ -616,6 +615,14 @@ fn measure_rates() -> Option<TnRates> {
 }
 
 /// `C[i][j] = Σ_k A[i][k] B[j][k]` with `A` `m × k` and `B` `n × k`, row-major.
+///
+/// Every entry adds its products in order of `k`, from zero, each a product
+/// then a sum, never a fused multiply-add. The blocks only choose which
+/// entries are worked on together, so the bits are the same on every CPU and
+/// equal [`matmul_small_side`]'s. A GEMM library picks its kernel by CPU (FMA
+/// on x86_64, NEON on aarch64) and blocks `k` by it, and its last bits differ
+/// between platforms: an honest node's vote could then round to another
+/// point of the 1e-6 grid than the others'.
 fn matmul_transposed(
     a: &[Complex64],
     b: &[Complex64],
@@ -623,20 +630,142 @@ fn matmul_transposed(
     k: usize,
     n: usize,
 ) -> Result<Vec<Complex64>, EngineError> {
-    if m.min(n) * k <= SMALL_SIDE {
+    if a.len() != m * k || b.len() != n * k {
+        return Err(EngineError::ExecutionFailed(
+            "contraction tree tensor is not ready".into(),
+        ));
+    }
+    if m.min(n) * k <= SMALL_SIDE || k == 0 {
         return Ok(matmul_small_side(a, b, m, k, n));
     }
-    let shape_err = |_| EngineError::ExecutionFailed("contraction tree tensor is not ready".into());
-    let a = ArrayView2::from_shape((m, k), a).map_err(shape_err)?;
-    let b = ArrayView2::from_shape((n, k), b).map_err(shape_err)?;
-    // With k = 1 both operands are also column-major, and `dot` may return a
-    // column-major product. Its raw vector would then be the transpose.
-    let product = a.dot(&b.t());
-    Ok(if product.is_standard_layout() {
-        product.into_raw_vec()
-    } else {
-        product.as_standard_layout().into_owned().into_raw_vec()
+    let mut out = vec![Complex64::ZERO; m * n];
+    let run = |out: &mut [Complex64]| {
+        out.par_chunks_mut(n * GEMM_ROWS)
+            .zip(a.par_chunks(k * GEMM_ROWS))
+            .for_each(|(c_rows, a_rows)| gemm_rows(c_rows, a_rows, b, k, n));
+    };
+    // Each entry is summed in the same order on any number of threads.
+    match gemm_pool() {
+        Some(pool) => pool.install(|| run(&mut out)),
+        None => run(&mut out),
+    }
+    Ok(out)
+}
+
+/// The pool [`matmul_transposed`] runs on: every core (`WQC_GEMM_THREADS` to
+/// cap it). The global pool is pinned to one thread for v1's leaf PCS
+/// (`main`), and the GEMM would otherwise run on that one thread.
+fn gemm_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::env::var("WQC_GEMM_THREADS")
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            // Not 0: rayon would then read RAYON_NUM_THREADS, which main pins to 1.
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("tn-gemm-{i}"))
+            .build()
+            .map_err(|e| eprintln!("tn-gemm thread pool: {e}"))
+            .ok()
     })
+    .as_ref()
+}
+
+/// Rows of `A` one task multiplies, so that each strip of `B` is read once
+/// for all of them.
+const GEMM_ROWS: usize = 32;
+/// `k` read at a time, so that a strip of `B` stays in cache.
+const GEMM_DEPTH: usize = 256;
+/// Rows of `B` one strip holds.
+const GEMM_COLS: usize = 64;
+/// Entries a register block holds per side.
+const MR: usize = 4;
+
+/// `c_rows += a_rows · bᵀ`, `GEMM_DEPTH` of `k` at a time, in order of `k`.
+/// Each block of `MR × MR` entries is summed in registers from `A` and `B`
+/// packed with their real and imaginary parts apart. An entry adds
+/// `(a.re·b.re − a.im·b.im) + i(a.re·b.im + a.im·b.re)`, the product
+/// `Complex64` multiplication gives, so it equals [`matmul_small_side`]'s.
+fn gemm_rows(c_rows: &mut [Complex64], a_rows: &[Complex64], b: &[Complex64], k: usize, n: usize) {
+    let rows = a_rows.len() / k;
+    let mut a_re = vec![0.0; GEMM_DEPTH * MR];
+    let mut a_im = vec![0.0; GEMM_DEPTH * MR];
+    let strips = GEMM_COLS.div_ceil(MR);
+    let mut b_re = vec![0.0; GEMM_DEPTH * MR * strips];
+    let mut b_im = vec![0.0; GEMM_DEPTH * MR * strips];
+    for k0 in (0..k).step_by(GEMM_DEPTH) {
+        let depth = (k0 + GEMM_DEPTH).min(k) - k0;
+        for j0 in (0..n).step_by(GEMM_COLS) {
+            let cols = (j0 + GEMM_COLS).min(n) - j0;
+            let used = cols.div_ceil(MR);
+            // B as [strip][t][c].
+            for strip in 0..used {
+                for t in 0..depth {
+                    for c in 0..MR {
+                        let j = j0 + strip * MR + c;
+                        let v = if j < j0 + cols {
+                            b[j * k + k0 + t]
+                        } else {
+                            Complex64::ZERO
+                        };
+                        let at = (strip * depth + t) * MR + c;
+                        b_re[at] = v.re;
+                        b_im[at] = v.im;
+                    }
+                }
+            }
+            for i0 in (0..rows).step_by(MR) {
+                let live = (rows - i0).min(MR);
+                // A as [t][r].
+                for t in 0..depth {
+                    for r in 0..MR {
+                        let v = if r < live {
+                            a_rows[(i0 + r) * k + k0 + t]
+                        } else {
+                            Complex64::ZERO
+                        };
+                        a_re[t * MR + r] = v.re;
+                        a_im[t * MR + r] = v.im;
+                    }
+                }
+                for strip in 0..used {
+                    let jc = j0 + strip * MR;
+                    let width = (j0 + cols - jc).min(MR);
+                    let mut s_re = [[0.0f64; MR]; MR];
+                    let mut s_im = [[0.0f64; MR]; MR];
+                    for r in 0..live {
+                        for c in 0..width {
+                            let v = c_rows[(i0 + r) * n + jc + c];
+                            s_re[r][c] = v.re;
+                            s_im[r][c] = v.im;
+                        }
+                    }
+                    let bs_re = &b_re[strip * depth * MR..(strip + 1) * depth * MR];
+                    let bs_im = &b_im[strip * depth * MR..(strip + 1) * depth * MR];
+                    for t in 0..depth {
+                        let ar: &[f64; MR] = a_re[t * MR..t * MR + MR].try_into().expect("MR");
+                        let ai: &[f64; MR] = a_im[t * MR..t * MR + MR].try_into().expect("MR");
+                        let br: &[f64; MR] = bs_re[t * MR..t * MR + MR].try_into().expect("MR");
+                        let bi: &[f64; MR] = bs_im[t * MR..t * MR + MR].try_into().expect("MR");
+                        for r in 0..MR {
+                            for c in 0..MR {
+                                s_re[r][c] += ar[r] * br[c] - ai[r] * bi[c];
+                                s_im[r][c] += ar[r] * bi[c] + ai[r] * br[c];
+                            }
+                        }
+                    }
+                    for r in 0..live {
+                        for c in 0..width {
+                            c_rows[(i0 + r) * n + jc + c] = Complex64::new(s_re[r][c], s_im[r][c]);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// `matmul_transposed` when one side is a few rows, such as a gate half
@@ -969,6 +1098,85 @@ mod tests {
             alive -= 1;
         }
         finish(qubit_count, gates, nodes)
+    }
+
+    /// SHA3-256 of the raw bits of amplitudes on each path: the dense state,
+    /// an MPS sweep (its SVDs included), a network tree, and a GEMM past
+    /// [`SMALL_SIDE`]. A vote rounds these to the 1e-6 grid, and a last bit
+    /// that differs between platforms can move one across a grid boundary, so
+    /// the bits must be the same on every platform a miner runs on. CI checks
+    /// them on each platform the miner is released for (`platform-digest.yml`).
+    /// The CPU backend only: WebGPU merges in f32 and is not spot-checked.
+    fn platform_digest() -> String {
+        use sha3::{Digest, Sha3_256};
+        let mut h = Sha3_256::new();
+        let mut put = |c: Complex64| {
+            h.update(c.re.to_bits().to_le_bytes());
+            h.update(c.im.to_bits().to_le_bytes());
+        };
+        for seed in 1..=6u64 {
+            let n = 6 + seed as usize;
+            let gates = random_circuit(n, 80, seed);
+            put(dense_zero(n, &gates));
+            let mut mps = MpsState::try_new_with_bond(n, 64).expect("mps");
+            for gate in &gates {
+                mps.apply_gate(gate).expect("mps gate");
+            }
+            put(mps.amplitude_at_compact_zero());
+            put(contract_network(n, &gates, &greedy_tree(n, &gates), None).expect("network"));
+        }
+        let (m, k, n) = (96, 300, 72);
+        let entry = |i: usize, salt: f64| {
+            let (s, c) = crate::fmath::sin_cos(i as f64 * 0.618_034 + salt);
+            Complex64::new(s, c * 0.5)
+        };
+        let a: Vec<Complex64> = (0..m * k).map(|i| entry(i, 0.1)).collect();
+        let b: Vec<Complex64> = (0..n * k).map(|i| entry(i, 0.7)).collect();
+        for c in matmul_transposed(&a, &b, m, k, n).expect("gemm") {
+            put(c);
+        }
+        h.finalize().iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    #[test]
+    fn amplitudes_are_the_same_bits_on_every_platform() {
+        assert_eq!(platform_digest(), PLATFORM_DIGEST);
+    }
+
+    /// `platform_digest` on macOS (aarch64) and Linux (aarch64, x86_64).
+    /// An update of `libm` or `nalgebra` may change these bits: change it
+    /// only if every platform in `platform-digest.yml` gives the new one.
+    const PLATFORM_DIGEST: &str =
+        "25ee7aad2bf5228cc8e8fe13a4a241018d7967f54e96c70c53393c5da00209d3";
+
+    #[test]
+    fn gemm_sums_each_entry_in_order_of_k() {
+        let entry = |i: usize, salt: f64| {
+            let (s, c) = crate::fmath::sin_cos(i as f64 * 1.3 + salt);
+            Complex64::new(s * 1e3, c * 1e-3)
+        };
+        // Within one block; past GEMM_DEPTH, GEMM_COLS and GEMM_ROWS with
+        // ragged edges; a single row; a single column.
+        for (m, k, n) in [
+            (40, 90, 37),
+            (40, 600, 150),
+            (7, 257, 65),
+            (1, 1000, 200),
+            (200, 300, 1),
+        ] {
+            let a: Vec<Complex64> = (0..m * k).map(|i| entry(i, 0.2)).collect();
+            let b: Vec<Complex64> = (0..n * k).map(|i| entry(i, 0.9)).collect();
+            let got = matmul_transposed(&a, &b, m, k, n).expect("gemm");
+            let want = matmul_small_side(&a, &b, m, k, n);
+            assert!(m.min(n) * k > SMALL_SIDE, "({m}, {k}, {n})");
+            for (g, w) in got.iter().zip(&want) {
+                assert_eq!(
+                    (g.re.to_bits(), g.im.to_bits()),
+                    (w.re.to_bits(), w.im.to_bits()),
+                    "({m}, {k}, {n})"
+                );
+            }
+        }
     }
 
     fn dense_zero(n: usize, gates: &[Gate]) -> Complex64 {

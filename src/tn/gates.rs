@@ -47,20 +47,20 @@ pub fn unary_matrix(gate: &Gate) -> Mat2 {
             ]
         }
         Gate::RX(_, theta) => {
-            let (sin, cos) = (theta / 2.0).sin_cos();
+            let (sin, cos) = crate::fmath::sin_cos(theta / 2.0);
             let cos_c = Complex64::new(cos, 0.0);
             let n_i_sin = Complex64::new(0.0, -sin);
             [[cos_c, n_i_sin], [n_i_sin, cos_c]]
         }
         Gate::RY(_, theta) => {
-            let (sin, cos) = (theta / 2.0).sin_cos();
+            let (sin, cos) = crate::fmath::sin_cos(theta / 2.0);
             [
                 [Complex64::new(cos, 0.0), Complex64::new(-sin, 0.0)],
                 [Complex64::new(sin, 0.0), Complex64::new(cos, 0.0)],
             ]
         }
         Gate::RZ(_, theta) => {
-            let (sin, cos) = (theta / 2.0).sin_cos();
+            let (sin, cos) = crate::fmath::sin_cos(theta / 2.0);
             [
                 [Complex64::new(cos, -sin), Complex64::new(0.0, 0.0)],
                 [Complex64::new(0.0, 0.0), Complex64::new(cos, sin)],
