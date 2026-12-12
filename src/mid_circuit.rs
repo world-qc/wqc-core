@@ -1,5 +1,10 @@
 //! Phase C1: mid-circuit measurement, RESET, and classical IF gates.
 
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use wqc_stark_engine::{z_marginal_from_statevector, SamplingRng};
@@ -48,8 +53,9 @@ pub struct TrajectoryMeasureEvent {
     pub p0: f64,
     pub p1: f64,
     pub outcome: u8,
-    /// Dense pre-measure statevector amplitudes (C2c marginal binding).
-    pub pre_measure_statevector: Vec<(f64, f64)>,
+    /// Dense pre-measure statevector amplitudes (C2c marginal binding). Shots
+    /// that reach the same state share one vector (see [`StateStore`]).
+    pub pre_measure_statevector: SharedState,
 }
 
 /// One deterministic trajectory shot (seed-fixed).
@@ -284,6 +290,7 @@ fn sample_shots(
 
     let mut counts = std::collections::BTreeMap::new();
     let mut traces = Vec::with_capacity(if keep_traces { shots as usize } else { 0 });
+    let mut store = keep_traces.then(StateStore::default);
     for shot in 0..shots {
         // A client that has gone stops the trajectory at the next shot.
         crate::cancel::check()?;
@@ -295,7 +302,7 @@ fn sample_shots(
             shot,
             shot_seed,
             noise,
-            keep_traces,
+            store.as_mut(),
         )?;
         *counts.entry(trace.final_outcome.clone()).or_insert(0) += 1;
         if keep_traces {
@@ -304,6 +311,44 @@ fn sample_shots(
     }
 
     Ok((SampleResult { counts, shots }, traces))
+}
+
+/// Pre-measure states kept for the trajectory proof, one copy of each. A shot
+/// holds a state vector of 2^qubits × 16 bytes per MEASURE; most shots reach
+/// the same few states, so sharing them keeps the trace near the size of the
+/// distinct states instead of shots × MEASUREs × the state. States are shared
+/// only when every amplitude is bit-for-bit equal: two states on one 1e-4
+/// digest may still differ and give different witnesses.
+#[derive(Default)]
+struct StateStore {
+    by_hash: HashMap<u64, Vec<SharedState>>,
+}
+
+/// A pre-measure state vector shared by the shots that reach it.
+pub type SharedState = Arc<Vec<(f64, f64)>>;
+
+impl StateStore {
+    fn intern(&mut self, state: Vec<(f64, f64)>) -> SharedState {
+        let mut hasher = DefaultHasher::new();
+        for (re, im) in &state {
+            re.to_bits().hash(&mut hasher);
+            im.to_bits().hash(&mut hasher);
+        }
+        let same = self.by_hash.entry(hasher.finish()).or_default();
+        if let Some(found) = same.iter().find(|kept| equal_bits(kept, &state)) {
+            return Arc::clone(found);
+        }
+        let kept = Arc::new(state);
+        same.push(Arc::clone(&kept));
+        kept
+    }
+}
+
+fn equal_bits(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|((ar, ai), (br, bi))| {
+            ar.to_bits() == br.to_bits() && ai.to_bits() == bi.to_bits()
+        })
 }
 
 /// Separates a shot's RESET draws from its MEASURE draws ("RESETRNG").
@@ -316,7 +361,7 @@ fn simulate_one_shot_with_trace(
     shot_index: u64,
     seed: u64,
     noise: Option<&NoiseModel>,
-    keep_statevectors: bool,
+    mut store: Option<&mut StateStore>,
 ) -> Result<TrajectoryShotTrace, EngineError> {
     let mut state = DenseTnState::try_new(qubit_count)?;
     let mut classical = vec![0u8; classical_bit_count];
@@ -354,7 +399,8 @@ fn simulate_one_shot_with_trace(
                     Some(noise) => noise.apply_readout(outcome, &mut rng),
                     None => outcome,
                 };
-                if keep_statevectors {
+                if let Some(store) = store.as_deref_mut() {
+                    let pre_measure_statevector = store.intern(pre_measure_statevector);
                     measures.push(TrajectoryMeasureEvent {
                         gate_index,
                         qubit: spec.qubit,
@@ -555,6 +601,46 @@ mod tests {
     }
 
     use super::*;
+
+    /// Shots that reach the same pre-measure state share one vector, so a
+    /// trace holds each distinct state once instead of once per shot.
+    #[test]
+    fn traced_shots_share_equal_pre_measure_states() {
+        let n = 6;
+        let mut gates: Vec<Gate> = (0..n).map(Gate::H).collect();
+        gates.push(Gate::MEASURE(MeasureParams { qubit: 0, cbit: 0 }));
+        gates.push(Gate::MEASURE(MeasureParams { qubit: 1, cbit: 1 }));
+        let shots = 64;
+        let (_, trace) =
+            sample_mid_circuit_measurements_with_trace(&gates, n, 2, shots, 11, None).expect("run");
+        let events: Vec<&SharedState> = trace
+            .traces
+            .iter()
+            .flat_map(|t| t.measures.iter().map(|m| &m.pre_measure_statevector))
+            .collect();
+        assert_eq!(events.len(), 2 * shots as usize);
+        let mut distinct: Vec<&SharedState> = Vec::new();
+        for e in &events {
+            if !distinct.iter().any(|d| Arc::ptr_eq(d, e)) {
+                distinct.push(e);
+            }
+        }
+        // MEASURE 0 always sees the uniform state; MEASURE 1 sees one of two
+        // collapsed states.
+        assert_eq!(distinct.len(), 3, "allocations kept");
+        for (i, a) in distinct.iter().enumerate() {
+            for b in &distinct[i + 1..] {
+                assert!(!equal_bits(a, b), "a state kept twice");
+            }
+        }
+    }
+
+    #[test]
+    fn equal_bits_tells_signed_zeros_apart() {
+        assert!(equal_bits(&[(0.5, 0.0)], &[(0.5, 0.0)]));
+        assert!(!equal_bits(&[(0.5, 0.0)], &[(0.5, -0.0)]));
+        assert!(!equal_bits(&[(0.5, 0.0)], &[(0.5, 0.0), (0.0, 0.0)]));
+    }
     use crate::engine::{Gate, IfParams};
 
     fn readout(p: f64) -> NoiseModel {
@@ -639,7 +725,7 @@ mod tests {
         let (guard, flag) = crate::cancel::OnDrop::new();
         drop(guard);
         let Err(err) = crate::cancel::run(flag, || {
-            simulate_one_shot_with_trace(&gates, 1, 1, 0, 7, None, true)
+            simulate_one_shot_with_trace(&gates, 1, 1, 0, 7, None, Some(&mut StateStore::default()))
         }) else {
             panic!("a cancelled shot finished");
         };

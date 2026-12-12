@@ -82,7 +82,7 @@ fn collect_marginal_witnesses(
                     qubit: m.qubit as u32,
                     reference_p0,
                     reference_p1,
-                    pre_measure_statevector: m.pre_measure_statevector.clone(),
+                    pre_measure_statevector: m.pre_measure_statevector.to_vec(),
                     pre_measure_statevector_digest: digest,
                 }
             });
@@ -309,7 +309,7 @@ mod tests {
                     p0,
                     p1,
                     outcome: 0,
-                    pre_measure_statevector: sv,
+                    pre_measure_statevector: std::sync::Arc::new(sv),
                 }],
             }
         };
