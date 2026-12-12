@@ -738,7 +738,7 @@ dependencies = [
  "hash32",
  "rustc_version",
  "serde",
- "spin 0.9.8",
+ "spin 0.9.9",
  "stable_deref_trait",
 ]
 
@@ -1554,7 +1554,7 @@ dependencies = [
  "p3-util 0.9.0-rc.2",
  "rand 0.10.3",
  "serde",
- "spin 0.9.8",
+ "spin 0.9.9",
  "strum 0.28.0",
  "thiserror 2.0.18",
  "tracing",
@@ -1604,7 +1604,7 @@ dependencies = [
  "p3-matrix 0.6.1",
  "p3-maybe-rayon 0.6.1",
  "p3-util 0.6.1",
- "spin 0.12.0",
+ "spin 0.12.3",
  "tracing",
 ]
 
@@ -1619,7 +1619,7 @@ dependencies = [
  "p3-matrix 0.9.0-rc.2",
  "p3-maybe-rayon 0.9.0-rc.2",
  "p3-util 0.9.0-rc.2",
- "spin 0.12.0",
+ "spin 0.12.3",
  "tracing",
 ]
 
@@ -1671,7 +1671,7 @@ dependencies = [
  "p3-util 0.6.1",
  "rand 0.10.3",
  "serde",
- "spin 0.12.0",
+ "spin 0.12.3",
  "thiserror 2.0.18",
  "tracing",
 ]
@@ -1693,7 +1693,7 @@ dependencies = [
  "p3-util 0.9.0-rc.2",
  "rand 0.10.3",
  "serde",
- "spin 0.12.0",
+ "spin 0.12.3",
  "thiserror 2.0.18",
  "tracing",
 ]
@@ -1714,7 +1714,7 @@ dependencies = [
  "p3-util 0.9.0-rc.2",
  "rand 0.10.3",
  "serde",
- "spin 0.12.0",
+ "spin 0.12.3",
 ]
 
 [[package]]
@@ -1874,7 +1874,7 @@ dependencies = [
  "p3-util 0.6.1",
  "rand 0.10.3",
  "serde",
- "spin 0.12.0",
+ "spin 0.12.3",
  "thiserror 2.0.18",
  "tracing",
 ]
@@ -1894,7 +1894,7 @@ dependencies = [
  "p3-util 0.9.0-rc.2",
  "rand 0.10.3",
  "serde",
- "spin 0.12.0",
+ "spin 0.12.3",
  "thiserror 2.0.18",
  "tracing",
 ]
@@ -1941,7 +1941,7 @@ dependencies = [
  "paste",
  "rand 0.10.3",
  "serde",
- "spin 0.12.0",
+ "spin 0.12.3",
  "tracing",
 ]
 
@@ -1964,7 +1964,7 @@ dependencies = [
  "p3-util 0.9.0-rc.2",
  "rand 0.10.3",
  "serde",
- "spin 0.12.0",
+ "spin 0.12.3",
  "tracing",
 ]
 
@@ -2352,7 +2352,7 @@ dependencies = [
  "p3-zk-codes",
  "rand 0.10.3",
  "serde",
- "spin 0.12.0",
+ "spin 0.12.3",
  "thiserror 2.0.18",
  "tracing",
 ]
@@ -2407,9 +2407,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -2772,18 +2772,18 @@ dependencies = [
 
 [[package]]
 name = "spin"
-version = "0.9.8"
+version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6980e8d7511241f8acf4aebddbb1ff938df5eebe98691418c4468d0b72a96a67"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
  "lock_api",
 ]
 
 [[package]]
 name = "spin"
-version = "0.12.0"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1527984ca054dfca79333baec451042863f485fbee01b7bf6d911de915cac865"
+checksum = "0134f9043ed38b087ac4f7d4af44c79e2c9e5094421fe3164f435ce585953b10"
 dependencies = [
  "lock_api",
 ]
