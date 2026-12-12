@@ -1105,8 +1105,8 @@ mod tests {
     /// [`SMALL_SIDE`]. A vote rounds these to the 1e-6 grid, and a last bit
     /// that differs between platforms can move one across a grid boundary, so
     /// the bits must be the same on every platform a miner runs on. CI checks
-    /// them on Linux; run this on the others before a release. The CPU
-    /// backend only: WebGPU merges in f32 and is not spot-checked.
+    /// them on each platform the miner is released for (`platform-digest.yml`).
+    /// The CPU backend only: WebGPU merges in f32 and is not spot-checked.
     fn platform_digest() -> String {
         use sha3::{Digest, Sha3_256};
         let mut h = Sha3_256::new();
@@ -1144,8 +1144,8 @@ mod tests {
     }
 
     /// `platform_digest` on macOS (aarch64) and Linux (aarch64, x86_64).
-    /// An update of `libm` or `nalgebra` may change these bits: take the
-    /// digest again on every platform a miner runs on before changing it.
+    /// An update of `libm` or `nalgebra` may change these bits: change it
+    /// only if every platform in `platform-digest.yml` gives the new one.
     const PLATFORM_DIGEST: &str =
         "25ee7aad2bf5228cc8e8fe13a4a241018d7967f54e96c70c53393c5da00209d3";
 
