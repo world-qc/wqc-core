@@ -309,6 +309,63 @@ mod integration_tests {
         assert!(prover.verify_proof(&proof));
     }
 
+    /// Hadamards on `n` qubits, then terminal MEASUREs on the first `measured`:
+    /// the bound amplitudes are snapped onto the grid, so from 13 qubits the
+    /// Born mass is more than 1e-5 from 1.0. The proof must still build and
+    /// verify, with all qubits measured (distribution tail) and with one (Born zk).
+    #[test]
+    fn wide_uniform_state_terminal_proof_verifies() {
+        for (n, measured) in [(14, 14), (16, 16), (14, 1)] {
+            let mut workspace = ContractionWorkspace::try_allocate(n, 2).expect("allocate");
+            let mut unitary_circuit = Circuit::new(n);
+            for q in 0..n {
+                unitary_circuit.add(Gate::H(q)).expect("h");
+            }
+            let measures: Vec<MeasureParams> = (0..measured)
+                .map(|q| MeasureParams { qubit: q, cbit: q })
+                .collect();
+            let trace = unitary_circuit
+                .execute_with_trace(workspace.register_mut())
+                .expect("trace");
+            let (shots, seed) = (1024u64, 5u64);
+            let sample = sample_terminal_measurements(
+                workspace.register_mut(),
+                &measures,
+                measured,
+                shots,
+                seed,
+            )
+            .expect("sample");
+            let distribution = build_terminal_distribution_segment(
+                workspace.register_mut(),
+                &measures,
+                measured,
+                shots,
+                seed,
+            )
+            .expect("distribution");
+            let prover = StarkProver;
+            let proof = prover
+                .generate_proof(
+                    "circuit-wide",
+                    "task-wide",
+                    "node-1",
+                    "0",
+                    &calculate_sample_result_hash(&sample),
+                    &trace,
+                    Some(&distribution),
+                    None,
+                    None,
+                    "low",
+                )
+                .unwrap_or_else(|e| panic!("{n} qubits, {measured} measured: proof: {e}"));
+            assert!(
+                prover.verify_proof(&proof),
+                "{n} qubits, {measured} measured: verify"
+            );
+        }
+    }
+
     #[test]
     fn bell_sample_counts_proof_embeds_distribution_tail() {
         let mut workspace = ContractionWorkspace::try_allocate(2, 2).expect("allocate");
