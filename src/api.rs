@@ -1212,7 +1212,8 @@ mod tests {
             "V1_PORTABLE_MATH",
             "NETWORK_GATE_SPLIT",
         ] {
-            assert!(gates.iter().any(|g| g == name), "{name}: {gates:?}");
+            let listed = gates.iter().filter(|g| *g == name).count();
+            assert_eq!(listed, 1, "{name}: {gates:?}");
         }
         assert_eq!(gates.last().map(String::as_str), Some("NETWORK_GATE_SPLIT"));
     }
