@@ -1325,9 +1325,11 @@ mod tests {
         assert_eq!(committed_measurement_spec_hash(&circuit), logical);
     }
 
-    #[tokio::test]
-    async fn gates_list_the_split_capability_last() {
-        let axum::Json(gates) = super::get_supported_gates().await;
+    #[test]
+    fn gates_list_the_split_capability_last() {
+        // The CPU list: the served one follows WQC_TN_BACKEND, and on WebGPU
+        // it leaves V1_PORTABLE_MATH out.
+        let gates = super::supported_gates(crate::tn::backend::TnBackend::Cpu);
         assert!(gates.iter().any(|g| g == "CNOT"), "{gates:?}");
         // wqc-node maps these names to its capability bits: spelled out here
         // so a rename on one side fails before it reaches a network.
