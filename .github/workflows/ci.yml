@@ -57,3 +57,9 @@ jobs:
       - name: cargo test (release, skip ignored)
         working-directory: wqc-core
         run: cargo test --release --locked --verbose
+
+      # The WebGPU backend's capability list. Its build needs no GPU; the tests
+      # that run on one stay #[ignore].
+      - name: cargo test (webgpu capability list)
+        working-directory: wqc-core
+        run: cargo test --release --locked --features webgpu --bin wqc-core -- only_the_cpu_backend_lists_portable_math gates_list_the_split_capability_last
