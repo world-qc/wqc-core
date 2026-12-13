@@ -237,6 +237,7 @@ fn validate_task(
     task: &ComputeTask,
     measures: &[crate::engine::MeasureParams],
 ) -> Result<(), String> {
+    reject_repeated_qubits(&task.circuit)?;
     match task.output_mode {
         OutputMode::StatevectorScalar => {
             if !measures.is_empty() {
@@ -251,6 +252,25 @@ fn validate_task(
             validate_expectation_task(task.qubit_count, measures, &task.observables)?;
             reject_reset_and_if(&task.circuit, "expectation")
         }
+    }
+}
+
+/// A gate's qubits must differ: `CNOT [1, 1]` names no two-qubit gate. The
+/// dense, MPS and trajectory kernels read such a gate differently (one
+/// panicked, another skipped it), so it is refused before any runs.
+fn reject_repeated_qubits(circuit: &[crate::engine::Gate]) -> Result<(), String> {
+    use crate::engine::Gate;
+    fn repeats(gate: &Gate) -> bool {
+        match gate {
+            Gate::CNOT(a, b) | Gate::CZ(a, b) => a == b,
+            Gate::CCNOT(a, b, c) => a == b || a == c || b == c,
+            Gate::IF(p) => repeats(&p.gate),
+            _ => false,
+        }
+    }
+    match circuit.iter().position(repeats) {
+        Some(i) => Err(format!("gate {i} names the same qubit twice")),
+        None => Ok(()),
     }
 }
 
@@ -864,14 +884,28 @@ pub const V1_PORTABLE_MATH: &str = "V1_PORTABLE_MATH";
 
 /// Returns supported gates for orchestrator discovery, then capabilities.
 pub async fn get_supported_gates() -> Json<Vec<String>> {
+    Json(supported_gates(crate::tn::backend::tn_backend_from_env()))
+}
+
+/// The gates, then the capabilities of a core on `backend`. Only the CPU
+/// backend lists `V1_PORTABLE_MATH`: the WebGPU backend merges MPS sites in
+/// f32, so its v1 results can land on another grid point than the quorum's,
+/// and without the bit it bids on no v1 task.
+fn supported_gates(backend: crate::tn::backend::TnBackend) -> Vec<String> {
     use strum::IntoEnumIterator;
     let mut gates: Vec<String> = crate::engine::Gate::iter().map(|g| g.to_string()).collect();
     gates.push(NOISY_TERMINAL_SAMPLES.to_string());
     gates.push(SAMPLING_RNG_CHACHA20.to_string());
     gates.push(MEASURE_EXACT_MARGINAL.to_string());
-    gates.push(V1_PORTABLE_MATH.to_string());
+    if v1_results_portable(backend) {
+        gates.push(V1_PORTABLE_MATH.to_string());
+    }
     gates.push(NETWORK_GATE_SPLIT.to_string());
-    Json(gates)
+    gates
+}
+
+fn v1_results_portable(backend: crate::tn::backend::TnBackend) -> bool {
+    matches!(backend, crate::tn::backend::TnBackend::Cpu)
 }
 
 /// Returns memory and CPU metrics for node scheduling and capacity checks.
@@ -1103,6 +1137,98 @@ mod tests {
         assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
         assert!(msg.contains("sv_leaf_rows"), "{msg}");
     }
+    /// A gate that names one qubit twice is refused with 400. Before, the
+    /// dense kernel panicked (500) and the MPS sweep ran it as no gate.
+    #[test]
+    fn a_gate_naming_one_qubit_twice_is_refused() {
+        let g = |t: &str, p: serde_json::Value| serde_json::json!({"type": t, "params": p});
+        let m = |q: u32, c: u32| g("MEASURE", serde_json::json!({"qubit": q, "cbit": c}));
+        let cases = [
+            (
+                "scalar",
+                1,
+                vec![
+                    g("H", 0.into()),
+                    g("CZ", serde_json::json!([0, 0])),
+                    g("H", 0.into()),
+                ],
+            ),
+            (
+                "scalar",
+                4,
+                vec![
+                    g("H", 1.into()),
+                    g("CZ", serde_json::json!([1, 1])),
+                    g("H", 1.into()),
+                ],
+            ),
+            (
+                "samples",
+                2,
+                vec![
+                    g("H", 1.into()),
+                    m(0, 0),
+                    g("RESET", 0.into()),
+                    g("CNOT", serde_json::json!([1, 1])),
+                    m(1, 1),
+                ],
+            ),
+            (
+                "samples",
+                2,
+                vec![
+                    g("X", 0.into()),
+                    g("CCNOT", serde_json::json!([0, 0, 1])),
+                    m(0, 0),
+                    m(1, 1),
+                ],
+            ),
+            (
+                "samples",
+                3,
+                vec![
+                    g("X", 0.into()),
+                    m(0, 0),
+                    g(
+                        "IF",
+                        serde_json::json!({"cbit": 0, "value": 1, "gate": g("CCNOT", serde_json::json!([1, 2, 2]))}),
+                    ),
+                    m(1, 1),
+                ],
+            ),
+        ];
+        for (mode, qubits, circuit) in cases {
+            let mut body = serde_json::json!({
+                "task_id": "t", "circuit_id": "c", "qubit_count": qubits, "original_qubit_count": qubits,
+                "slice_id": "0", "slice_assignments": [], "circuit": circuit,
+            });
+            if mode == "samples" {
+                body["output_mode"] = "sample_counts".into();
+                body["classical_bit_count"] = 2.into();
+                body["shots"] = 16.into();
+                body["sample_seed"] = 7.into();
+            }
+            let task: super::ComputeTask = serde_json::from_value(body.clone()).expect("task");
+            let (status, msg) = super::compute(task).expect_err("refused");
+            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{body}: {msg}");
+            assert!(msg.contains("same qubit twice"), "{msg}");
+        }
+    }
+
+    /// Only the CPU backend lists V1_PORTABLE_MATH: the WebGPU backend merges
+    /// MPS sites in f32, and its v1 results are not the same bits.
+    #[test]
+    fn only_the_cpu_backend_lists_portable_math() {
+        use crate::tn::backend::TnBackend;
+        assert!(super::supported_gates(TnBackend::Cpu)
+            .iter()
+            .any(|g| g == super::V1_PORTABLE_MATH));
+        #[cfg(feature = "webgpu")]
+        assert!(!super::supported_gates(TnBackend::WebGpu)
+            .iter()
+            .any(|g| g == super::V1_PORTABLE_MATH));
+    }
+
     use crate::engine::{Gate, MeasureParams};
 
     /// statevector_scalar and expectation refuse RESET and IF instead of
