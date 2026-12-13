@@ -855,6 +855,13 @@ pub const SAMPLING_RNG_CHACHA20: &str = "SAMPLING_RNG_CHACHA20";
 /// same seed and a proof an older verifier refuses.
 pub const MEASURE_EXACT_MARGINAL: &str = "MEASURE_EXACT_MARGINAL";
 
+/// Executor capability listed with the gates: v1 results have the same bits
+/// on every platform (`fmath`'s pure-Rust libm sin, cos and hypot, nalgebra on
+/// libm, and a GEMM that sums each entry in order of k). An older core took
+/// them from the platform's libm and a kernel picked by CPU, so its last bit
+/// could differ from this core's and land a vote on another grid point.
+pub const V1_PORTABLE_MATH: &str = "V1_PORTABLE_MATH";
+
 /// Returns supported gates for orchestrator discovery, then capabilities.
 pub async fn get_supported_gates() -> Json<Vec<String>> {
     use strum::IntoEnumIterator;
@@ -862,6 +869,7 @@ pub async fn get_supported_gates() -> Json<Vec<String>> {
     gates.push(NOISY_TERMINAL_SAMPLES.to_string());
     gates.push(SAMPLING_RNG_CHACHA20.to_string());
     gates.push(MEASURE_EXACT_MARGINAL.to_string());
+    gates.push(V1_PORTABLE_MATH.to_string());
     gates.push(NETWORK_GATE_SPLIT.to_string());
     Json(gates)
 }
@@ -1201,9 +1209,11 @@ mod tests {
             "NOISY_TERMINAL_SAMPLES",
             "SAMPLING_RNG_CHACHA20",
             "MEASURE_EXACT_MARGINAL",
+            "V1_PORTABLE_MATH",
             "NETWORK_GATE_SPLIT",
         ] {
-            assert!(gates.iter().any(|g| g == name), "{name}: {gates:?}");
+            let listed = gates.iter().filter(|g| *g == name).count();
+            assert_eq!(listed, 1, "{name}: {gates:?}");
         }
         assert_eq!(gates.last().map(String::as_str), Some("NETWORK_GATE_SPLIT"));
     }
