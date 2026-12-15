@@ -8,7 +8,8 @@ use std::sync::Arc;
 use super::gates::max_bond_dim_from_env;
 
 #[cfg(feature = "webgpu")]
-use super::backend::{tn_backend_from_env, TnBackend};
+use super::backend::tn_backend_from_env;
+use super::backend::TnBackend;
 #[cfg(feature = "webgpu")]
 use super::gpu::GpuMpsDevice;
 
@@ -19,6 +20,18 @@ pub struct TnEngineStatus {
     pub active: String,
     pub note: Option<String>,
     pub mps_max_bond_dim: usize,
+}
+
+impl TnEngineStatus {
+    /// The backend that computes: `Cpu` when WebGPU was requested but no
+    /// adapter was found.
+    pub fn active_backend(&self) -> TnBackend {
+        match self.active.as_str() {
+            #[cfg(feature = "webgpu")]
+            "webgpu" => TnBackend::WebGpu,
+            _ => TnBackend::Cpu,
+        }
+    }
 }
 
 static TN_STATUS: OnceLock<TnEngineStatus> = OnceLock::new();
@@ -132,5 +145,28 @@ mod tests {
         let _ = TN_STATUS.get();
         // Cannot reset OnceLock; only assert env default parses as cpu.
         assert_eq!(requested_backend_from_env(), "cpu");
+    }
+
+    #[cfg(feature = "webgpu")]
+    fn status(requested: &str, active: &str) -> TnEngineStatus {
+        TnEngineStatus {
+            requested: requested.into(),
+            active: active.into(),
+            note: None,
+            mps_max_bond_dim: 512,
+        }
+    }
+
+    /// The served capabilities follow the backend that computes, not the one
+    /// requested: a core that fell back to the CPU returns the CPU's bits.
+    #[cfg(feature = "webgpu")]
+    #[test]
+    fn a_core_that_fell_back_to_the_cpu_is_a_cpu_core() {
+        assert_eq!(status("webgpu", "cpu").active_backend(), TnBackend::Cpu);
+        assert_eq!(
+            status("webgpu", "webgpu").active_backend(),
+            TnBackend::WebGpu
+        );
+        assert_eq!(status("cpu", "cpu").active_backend(), TnBackend::Cpu);
     }
 }

@@ -59,7 +59,10 @@ jobs:
         run: cargo test --release --locked --verbose
 
       # The WebGPU backend's capability list. Its build needs no GPU; the tests
-      # that run on one stay #[ignore].
+      # that run on one stay #[ignore]. The runner has no adapter, so the core
+      # asked for WebGPU here falls back to the CPU.
       - name: cargo test (webgpu capability list)
         working-directory: wqc-core
-        run: cargo test --release --locked --features webgpu --bin wqc-core -- only_the_cpu_backend_lists_portable_math gates_list_the_split_capability_last
+        env:
+          WQC_TN_BACKEND: webgpu
+        run: cargo test --release --locked --features webgpu --bin wqc-core -- only_the_cpu_backend_lists_portable_math gates_list_the_split_capability_last a_core_that_fell_back_to_the_cpu_is_a_cpu_core served_gates_follow_the_active_backend
