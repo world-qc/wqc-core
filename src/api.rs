@@ -1232,6 +1232,20 @@ mod tests {
             .any(|g| g == super::V1_PORTABLE_MATH));
     }
 
+    /// The handler serves the list of the backend that computes. CI runs this
+    /// with WQC_TN_BACKEND=webgpu and no adapter, where the requested backend
+    /// and the active one differ.
+    #[tokio::test]
+    async fn served_gates_follow_the_active_backend() {
+        let axum::Json(gates) = super::get_supported_gates().await;
+        let status = crate::tn::tn_engine_status();
+        assert_eq!(
+            gates.iter().any(|g| g == super::V1_PORTABLE_MATH),
+            status.active == "cpu",
+            "{status:?}"
+        );
+    }
+
     use crate::engine::{Gate, MeasureParams};
 
     /// statevector_scalar and expectation refuse RESET and IF instead of
