@@ -884,10 +884,13 @@ pub const V1_PORTABLE_MATH: &str = "V1_PORTABLE_MATH";
 
 /// Returns supported gates for orchestrator discovery, then capabilities.
 pub async fn get_supported_gates() -> Json<Vec<String>> {
-    Json(supported_gates(crate::tn::backend::tn_backend_from_env()))
+    Json(supported_gates(
+        crate::tn::tn_engine_status().active_backend(),
+    ))
 }
 
-/// The gates, then the capabilities of a core on `backend`. Only the CPU
+/// The gates, then the capabilities of a core that computes on `backend` (the
+/// active one: WebGPU without an adapter computes on the CPU). Only the CPU
 /// backend lists `V1_PORTABLE_MATH`: the WebGPU backend merges MPS sites in
 /// f32, so its v1 results can land on another grid point than the quorum's,
 /// and without the bit it bids on no v1 task.
@@ -1327,7 +1330,7 @@ mod tests {
 
     #[test]
     fn gates_list_the_split_capability_last() {
-        // The CPU list: the served one follows WQC_TN_BACKEND, and on WebGPU
+        // The CPU list: the served one follows the active backend, and on WebGPU
         // it leaves V1_PORTABLE_MATH out.
         let gates = super::supported_gates(crate::tn::backend::TnBackend::Cpu);
         assert!(gates.iter().any(|g| g == "CNOT"), "{gates:?}");

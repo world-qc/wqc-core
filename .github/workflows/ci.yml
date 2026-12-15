@@ -62,4 +62,4 @@ jobs:
       # that run on one stay #[ignore].
       - name: cargo test (webgpu capability list)
         working-directory: wqc-core
-        run: cargo test --release --locked --features webgpu --bin wqc-core -- only_the_cpu_backend_lists_portable_math gates_list_the_split_capability_last
+        run: cargo test --release --locked --features webgpu --bin wqc-core -- only_the_cpu_backend_lists_portable_math gates_list_the_split_capability_last a_core_that_fell_back_to_the_cpu_is_a_cpu_core
