@@ -184,6 +184,11 @@ pub struct SystemInfo {
     pub core_build: &'static str,
     pub system_memory_used_kb: u64,
     pub system_memory_total_kb: u64,
+    /// This core's resident memory (bytes). A node adds it back to the host's free memory
+    /// when it sizes a bid, since a sub-task it takes runs in this process; omitted when the
+    /// process cannot be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_memory_bytes: Option<u64>,
     pub cpu_usage_percent: f32,
     pub tn_backend_requested: String,
     pub tn_backend_active: String,
@@ -930,6 +935,11 @@ pub async fn get_system_info() -> Json<SystemInfo> {
         core_build: CORE_BUILD,
         system_memory_used_kb: sys.used_memory() / 1024,
         system_memory_total_kb: sys.total_memory() / 1024,
+        process_memory_bytes: sysinfo::get_current_pid()
+            .ok()
+            .and_then(|pid| sys.process(pid))
+            .map(|p| p.memory())
+            .filter(|&b| b > 0),
         cpu_usage_percent: sys.global_cpu_info().cpu_usage(),
         tn_backend_requested: tn.requested.clone(),
         tn_backend_active: tn.active.clone(),
@@ -955,6 +965,18 @@ mod tests {
         compute, validate_sample_task, ComputeResponse, ComputeTask, NoiseModel,
         MAX_TRAJECTORY_QUBITS,
     };
+
+    /// `/sysinfo` reports this process's resident memory, which a node adds back to the
+    /// host's free memory when it sizes a bid.
+    #[tokio::test]
+    async fn sysinfo_reports_the_core_process_memory() {
+        let info = super::get_system_info().await.0;
+        let rss = info.process_memory_bytes.expect("own process readable");
+        assert!(
+            rss > 1 << 20 && rss < info.system_memory_total_kb * 1024,
+            "{rss}"
+        );
+    }
 
     /// `/sysinfo`'s `core_build` names both commits, each 12 hex digits, so a
     /// reference core and a node's can be told apart. Built from git

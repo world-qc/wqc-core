@@ -906,6 +906,13 @@ components:
         system_memory_total_kb:
           type: integer
           format: int64
+        process_memory_bytes:
+          type: integer
+          format: int64
+          description: |
+            This core's resident memory. `wqc-node` adds it back to the host's
+            free memory when it sizes a bid, since a sub-task it takes runs in
+            this process. Absent when the process cannot be read.
         cpu_usage_percent:
           type: number
           format: float
@@ -927,6 +934,12 @@ components:
           description: |
             From `WQC_PCS_MEMORY_POLICY`. `wqc-node` requires `spill` to bid
             on PCS open calls.
+        vram_budget_bytes:
+          type: integer
+          format: int64
+          description: >-
+            The adapter's `max_buffer_size` when WebGPU is active, as a proxy
+            for VRAM. Absent otherwise.
         tn_seconds_per_byte:
           type: number
           format: double
