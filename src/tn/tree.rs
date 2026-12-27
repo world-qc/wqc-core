@@ -24,7 +24,7 @@
 
 use std::ops::Range;
 
-use crate::engine::{Circuit, ComplexResult, EngineError, Gate};
+use crate::engine::{Circuit, ComplexResult, EngineError, Gate, SliceAssignment};
 use num_complex::Complex64;
 use serde::{Deserialize, Serialize};
 
@@ -124,6 +124,10 @@ pub struct ContractionTree {
     /// Maximum sum of live state tensors. Absent on a sweep tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_bytes: Option<u64>,
+    /// Network edges fixed per sub-task, ascending: edge `sliced[i]` takes the
+    /// value of slice assignment `n_<sliced[i]>`. Network trees only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sliced: Vec<u32>,
 }
 
 /// Checks that sit in front of [`contract_tree`] on the compute path.
@@ -131,7 +135,7 @@ pub struct SweepDispatch<'a> {
     pub scalar: bool,
     pub qubit_count: usize,
     pub original_qubit_count: usize,
-    pub assignments_empty: bool,
+    pub assignments: &'a [SliceAssignment],
     pub time_split: bool,
     pub mps_site_order: Option<&'a [usize]>,
     pub gates: &'a [Gate],
@@ -161,11 +165,7 @@ pub fn validate_sweep_dispatch(dispatch: &SweepDispatch<'_>) -> Result<(), Engin
             "contraction_tree is only valid for a scalar".into(),
         ));
     }
-    if !dispatch.assignments_empty {
-        return Err(EngineError::ExecutionFailed(
-            "contraction_tree does not take slice assignments".into(),
-        ));
-    }
+    slice_values(dispatch.tree, dispatch.assignments)?;
     if dispatch.time_split {
         return Err(EngineError::ExecutionFailed(
             "contraction_tree does not take mps_time_split".into(),
@@ -203,6 +203,39 @@ pub fn validate_sweep_dispatch(dispatch: &SweepDispatch<'_>) -> Result<(), Engin
         }
     }
     Ok(())
+}
+
+/// The values of `tree.sliced` from `assignments`: one `n_<edge>` per
+/// sliced edge, in the same order, and nothing else. A tree with no sliced
+/// edges takes no assignments.
+pub fn slice_values(
+    tree: &ContractionTree,
+    assignments: &[SliceAssignment],
+) -> Result<Vec<u8>, EngineError> {
+    if tree.sliced.is_empty() {
+        if !assignments.is_empty() {
+            return Err(EngineError::ExecutionFailed(
+                "contraction_tree does not take slice assignments".into(),
+            ));
+        }
+        return Ok(Vec::new());
+    }
+    if tree.kind != Some(ContractionKind::Network) {
+        return Err(EngineError::ExecutionFailed(
+            "contraction_tree slices only a network".into(),
+        ));
+    }
+    if assignments.len() != tree.sliced.len()
+        || assignments
+            .iter()
+            .zip(&tree.sliced)
+            .any(|(a, edge)| a.edge_id != format!("n_{edge}") || a.value > 1)
+    {
+        return Err(EngineError::ExecutionFailed(
+            "contraction_tree slice assignments do not match its sliced edges".into(),
+        ));
+    }
+    Ok(assignments.iter().map(|a| a.value).collect())
 }
 
 enum TreeKind {
@@ -273,10 +306,35 @@ pub fn contract_tree(
     mps_site_order: Option<&[usize]>,
     state: &mut MpsState,
 ) -> Result<(ComplexResult, Vec<f64>), EngineError> {
+    contract_tree_slice(qubit_count, gates, tree, mps_site_order, &[], state)
+}
+
+/// [`contract_tree`] with `values[i]` on edge `tree.sliced[i]` (see
+/// [`slice_values`]). The trace sweep is the whole circuit's whatever the
+/// values.
+pub fn contract_tree_slice(
+    qubit_count: usize,
+    gates: &[Gate],
+    tree: &ContractionTree,
+    mps_site_order: Option<&[usize]>,
+    values: &[u8],
+    state: &mut MpsState,
+) -> Result<(ComplexResult, Vec<f64>), EngineError> {
     let kind = tree_kind(tree)?;
+    if !tree.sliced.is_empty() && !matches!(kind, TreeKind::Network) {
+        return Err(EngineError::ExecutionFailed(
+            "contraction_tree slices only a network".into(),
+        ));
+    }
     if matches!(kind, TreeKind::Exact | TreeKind::Network) {
         let amp = if matches!(kind, TreeKind::Network) {
-            super::network::contract_network(qubit_count, gates, tree, mps_site_order)?
+            super::network::contract_network_slice(
+                qubit_count,
+                gates,
+                tree,
+                mps_site_order,
+                values,
+            )?
         } else {
             super::exact::contract_exact(qubit_count, gates, tree, mps_site_order)?
         };
@@ -425,6 +483,7 @@ fn build_sweep(
             site_order,
             nodes: build.nodes,
             peak_bytes: None,
+            sliced: Vec::new(),
         },
         groups: build.groups,
         wire_at: initial_wires,
@@ -1095,7 +1154,10 @@ mod tests {
             scalar: true,
             qubit_count: 1,
             original_qubit_count: 1,
-            assignments_empty: false,
+            assignments: &[SliceAssignment {
+                edge_id: "e_0".into(),
+                value: 0,
+            }],
             time_split: false,
             mps_site_order: None,
             gates: &gates,
@@ -1108,7 +1170,7 @@ mod tests {
             scalar: true,
             qubit_count: 1,
             original_qubit_count: 2,
-            assignments_empty: true,
+            assignments: &[],
             time_split: false,
             mps_site_order: None,
             gates: &gates,

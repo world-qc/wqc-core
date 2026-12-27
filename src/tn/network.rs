@@ -25,6 +25,13 @@
 //! results and both inputs are allocated, plus the larger of the result and
 //! each input that is reordered. `peak_bytes` is the maximum of that sum.
 //! An input already in that order is not copied.
+//!
+//! A tree may name `sliced` edges, each fixed to the value its sub-task
+//! assigns. A leaf on a fixed edge keeps only that value's entries and loses
+//! the leg, so the two leaves of the edge agree and the amplitude is that
+//! slice's term; the sum over every assignment is the whole amplitude. The
+//! peak counts the legs left. An edge from `ket0` or into `bra0` is not
+//! sliced, nor a bond of a gate the tree takes whole, which is no edge of it.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -126,15 +133,20 @@ impl Tensor {
     }
 }
 
+/// Most `sliced` edges of a tree: at most 256 slices.
+pub const MAX_SLICED_EDGES: usize = 8;
+
 pub(crate) fn validate(
     qubit_count: usize,
     gates: &[Gate],
     tree: &ContractionTree,
     mps_site_order: Option<&[usize]>,
 ) -> Result<(), EngineError> {
-    // No data: the walk only counts legs, so the peak is checked here.
+    // No data: the walk only counts legs, so the peak is checked here. The
+    // peak does not depend on the values of the sliced edges.
     let declared = declared_peak(tree)?;
-    let (peak, _) = walk(qubit_count, gates, tree, mps_site_order, false)?;
+    let values = vec![0; tree.sliced.len()];
+    let (peak, _) = walk(qubit_count, gates, tree, mps_site_order, false, &values)?;
     if declared != peak {
         return Err(EngineError::ExecutionFailed(
             "contraction tree peak does not match".into(),
@@ -149,8 +161,19 @@ pub(crate) fn contract_network(
     tree: &ContractionTree,
     mps_site_order: Option<&[usize]>,
 ) -> Result<Complex64, EngineError> {
+    contract_network_slice(qubit_count, gates, tree, mps_site_order, &[])
+}
+
+/// [`contract_network`] with `values[i]` on edge `tree.sliced[i]`.
+pub(crate) fn contract_network_slice(
+    qubit_count: usize,
+    gates: &[Gate],
+    tree: &ContractionTree,
+    mps_site_order: Option<&[usize]>,
+    values: &[u8],
+) -> Result<Complex64, EngineError> {
     let declared = declared_peak(tree)?;
-    let (peak, amp) = walk(qubit_count, gates, tree, mps_site_order, true)?;
+    let (peak, amp) = walk(qubit_count, gates, tree, mps_site_order, true, values)?;
     if declared != peak {
         return Err(EngineError::ExecutionFailed(
             "contraction tree peak does not match".into(),
@@ -165,7 +188,8 @@ pub(crate) fn measured_peak(
     gates: &[Gate],
     tree: &ContractionTree,
 ) -> Result<u64, EngineError> {
-    Ok(walk(qubit_count, gates, tree, None, false)?.0)
+    let values = vec![0; tree.sliced.len()];
+    Ok(walk(qubit_count, gates, tree, None, false, &values)?.0)
 }
 
 fn declared_peak(tree: &ContractionTree) -> Result<u64, EngineError> {
@@ -186,6 +210,7 @@ fn walk(
     tree: &ContractionTree,
     mps_site_order: Option<&[usize]>,
     eval: bool,
+    values: &[u8],
 ) -> Result<(u64, Complex64), EngineError> {
     if tree.kind != Some(ContractionKind::Network) {
         return Err(EngineError::ExecutionFailed(
@@ -194,6 +219,7 @@ fn walk(
     }
     check_shape(qubit_count, gates, tree, mps_site_order)?;
     let network = Network::build(qubit_count, gates)?;
+    let fixed = fixed_edges(&network, &tree.sliced, values)?;
     let mut leaves = Leaves {
         network: &network,
         gates,
@@ -201,6 +227,7 @@ fn walk(
         ket: vec![false; qubit_count],
         bra: vec![false; qubit_count],
         gate: vec![0; gates.len()],
+        fixed,
     };
     let mut live: BTreeMap<usize, Tensor> = BTreeMap::new();
     let mut live_bytes = 0u64;
@@ -237,6 +264,12 @@ fn walk(
     {
         return Err(EngineError::ExecutionFailed(
             "contraction tree leaves a leaf out".into(),
+        ));
+    }
+    // Every edge joins two leaves; one seen less often is not in the network.
+    if leaves.fixed.iter().any(|f| f.seen != 2) {
+        return Err(EngineError::ExecutionFailed(
+            "contraction tree slices an edge it does not have".into(),
         ));
     }
     // The last node is never taken, so one live tensor means it is the root.
@@ -284,9 +317,9 @@ fn take(
         }
         TensorRef::Ket0(wire) => leaves.ket(wire as usize),
         TensorRef::Bra0(wire) => leaves.bra(wire as usize),
-        TensorRef::Gate(gate) => leaves.gate(gate as usize),
-        TensorRef::Control(gate) => leaves.half(gate as usize, 0),
-        TensorRef::Target(gate) => leaves.half(gate as usize, 1),
+        TensorRef::Gate(gate) => leaves.gate(gate as usize).map(|t| leaves.fix(t)),
+        TensorRef::Control(gate) => leaves.half(gate as usize, 0).map(|t| leaves.fix(t)),
+        TensorRef::Target(gate) => leaves.half(gate as usize, 1).map(|t| leaves.fix(t)),
         TensorRef::Left(_) | TensorRef::Right(_) => Err(EngineError::ExecutionFailed(
             "contraction tree network has no split".into(),
         )),
@@ -301,6 +334,57 @@ struct Leaves<'a> {
     bra: Vec<bool>,
     /// `WHOLE`, or the `CONTROL` and `TARGET` bits taken so far.
     gate: Vec<u8>,
+    /// The sliced edges, ascending.
+    fixed: Vec<Fixed>,
+}
+
+/// A sliced edge, its value, and how many leaves have had it fixed.
+struct Fixed {
+    edge: u32,
+    value: u8,
+    seen: u8,
+}
+
+/// The sliced edges with their values. They must ascend, number at most
+/// [`MAX_SLICED_EDGES`], and leave out the edges of `ket0` and `bra0`.
+fn fixed_edges(
+    network: &Network,
+    sliced: &[u32],
+    values: &[u8],
+) -> Result<Vec<Fixed>, EngineError> {
+    if sliced.len() > MAX_SLICED_EDGES {
+        return Err(EngineError::ExecutionFailed(format!(
+            "contraction tree slices more than {MAX_SLICED_EDGES} edges"
+        )));
+    }
+    if values.len() != sliced.len() || values.iter().any(|&v| v > 1) {
+        return Err(EngineError::ExecutionFailed(
+            "contraction tree slice values do not match its sliced edges".into(),
+        ));
+    }
+    if sliced.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(EngineError::ExecutionFailed(
+            "contraction tree sliced edges do not ascend".into(),
+        ));
+    }
+    let qubit_count = network.qubit_count();
+    let boundary = |edge: u32| {
+        (edge as usize) < qubit_count || (0..qubit_count).any(|w| network.bra_edge(w) == edge)
+    };
+    if sliced.iter().any(|&edge| boundary(edge)) {
+        return Err(EngineError::ExecutionFailed(
+            "contraction tree slices an edge of ket0 or bra0".into(),
+        ));
+    }
+    Ok(sliced
+        .iter()
+        .zip(values)
+        .map(|(&edge, &value)| Fixed {
+            edge,
+            value,
+            seen: 0,
+        })
+        .collect())
 }
 
 const WHOLE: u8 = 1;
@@ -309,6 +393,41 @@ const TARGET: u8 = 4;
 const HALVES: u8 = CONTROL | TARGET;
 
 impl Leaves<'_> {
+    /// `tensor` with each sliced leg fixed to its value and dropped. Leg `j`
+    /// is bit `j` of an entry's index.
+    fn fix(&mut self, tensor: Tensor) -> Tensor {
+        let mut fixed_bits = 0usize;
+        let mut kept = Vec::with_capacity(tensor.legs.len());
+        let mut legs = Vec::with_capacity(tensor.legs.len());
+        for (bit, &leg) in tensor.legs.iter().enumerate() {
+            match self.fixed.iter_mut().find(|f| f.edge == leg) {
+                Some(f) => {
+                    f.seen += 1;
+                    fixed_bits |= (f.value as usize) << bit;
+                }
+                None => {
+                    kept.push(bit);
+                    legs.push(leg);
+                }
+            }
+        }
+        if legs.len() == tensor.legs.len() {
+            return tensor;
+        }
+        let data = tensor.data.map(|data| {
+            (0..1usize << kept.len())
+                .map(|index| {
+                    let from = kept
+                        .iter()
+                        .enumerate()
+                        .fold(fixed_bits, |acc, (i, &bit)| acc | ((index >> i) & 1) << bit);
+                    data[from]
+                })
+                .collect()
+        });
+        Tensor { legs, data }
+    }
+
     fn ket(&mut self, wire: usize) -> Result<Tensor, EngineError> {
         mark(&mut self.ket, wire, self.network.qubit_count())?;
         Ok(self.basis_zero(wire as u32))
@@ -986,6 +1105,7 @@ mod tests {
             site_order: Vec::new(),
             nodes,
             peak_bytes: None,
+            sliced: Vec::new(),
         };
         // Over budget stays `None`; contracting it then fails on the missing peak.
         tree.peak_bytes = measured_peak(qubit_count, gates, &tree).ok();
@@ -1372,6 +1492,135 @@ mod tests {
     const SPLIT_GRID_TREE_SHA3: &str =
         "06ca39ca74c302b35a58990558022c0ee78fa637d9043d8b19f8814b2f4aa561";
 
+    /// `tree` over `sliced`, its peak measured with those legs fixed.
+    fn sliced(
+        n: usize,
+        gates: &[Gate],
+        mut tree: ContractionTree,
+        edges: &[u32],
+    ) -> ContractionTree {
+        tree.sliced = edges.to_vec();
+        tree.peak_bytes = measured_peak(n, gates, &tree).ok();
+        tree
+    }
+
+    /// Sum over every assignment of `tree.sliced`.
+    fn slice_sum(n: usize, gates: &[Gate], tree: &ContractionTree) -> Complex64 {
+        let k = tree.sliced.len();
+        (0..1usize << k)
+            .map(|bits| {
+                let values: Vec<u8> = (0..k).map(|i| (bits >> i & 1) as u8).collect();
+                contract_network_slice(n, gates, tree, None, &values).expect("slice")
+            })
+            .sum()
+    }
+
+    /// Edges a gate output feeds into another gate, and the bonds of the
+    /// split CNOTs, in that order.
+    fn inner_edges(n: usize, gates: &[Gate]) -> (Vec<u32>, Vec<u32>) {
+        let network = Network::build(n, gates).expect("network");
+        let bra: Vec<u32> = (0..n).map(|w| network.bra_edge(w)).collect();
+        let mut outputs = Vec::new();
+        let mut bonds = Vec::new();
+        for (i, gate) in gates.iter().enumerate() {
+            let Some(legs) = network.gate_legs(i) else {
+                continue;
+            };
+            let m = legs.len() / 2;
+            outputs.extend(legs[m..].iter().copied().filter(|e| !bra.contains(e)));
+            if matches!(gate, Gate::CNOT(..) | Gate::CZ(..)) {
+                bonds.push(network.wire_edges + i as u32);
+            }
+        }
+        (outputs, bonds)
+    }
+
+    // Depth 8, and the depth 12 of the checked-in 4×4 trees.
+    #[test]
+    fn sliced_edges_sum_to_the_whole_amplitude() {
+        for depth in [8, 12] {
+            sliced_edges_sum_at(depth);
+        }
+    }
+
+    fn sliced_edges_sum_at(depth: usize) {
+        let n = 16;
+        let gates = grid(4, depth);
+        let expected = dense_zero(n, &gates);
+        assert!(expected.norm() > 1e-3, "amplitude vanished: {expected}");
+        let whole = greedy_tree_of(n, &gates, split_leaves(n, &gates));
+        let (outputs, bonds) = inner_edges(n, &gates);
+        let mid = |v: &[u32], k: usize| -> Vec<u32> {
+            let mut e: Vec<u32> = v[v.len() / 2..].iter().copied().take(k).collect();
+            e.sort_unstable();
+            e
+        };
+        for edges in [mid(&outputs, 1), mid(&outputs, 3), mid(&bonds, 2), {
+            let mut e = vec![mid(&outputs, 1)[0], mid(&bonds, 1)[0]];
+            e.sort_unstable();
+            e
+        }] {
+            let tree = sliced(n, &gates, whole.clone(), &edges);
+            validate(n, &gates, &tree, None).expect("declared peak");
+            assert!(
+                tree.peak_bytes <= whole.peak_bytes,
+                "d{depth} {edges:?}: {:?} over {:?}",
+                tree.peak_bytes,
+                whole.peak_bytes
+            );
+            let got = slice_sum(n, &gates, &tree);
+            assert!(
+                (got - expected).norm() < 1e-12,
+                "d{depth} {edges:?}: {got} vs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn bad_sliced_edges_are_rejected() {
+        let n = 16;
+        let gates = grid(4, 8);
+        let split = greedy_tree_of(n, &gates, split_leaves(n, &gates));
+        let network = Network::build(n, &gates).expect("network");
+        let (outputs, bonds) = inner_edges(n, &gates);
+        let e = outputs[outputs.len() / 2];
+        let reject = |tree: ContractionTree, values: &[u8], want: &str| {
+            let err = contract_network_slice(n, &gates, &tree, None, values).unwrap_err();
+            assert!(err.to_string().contains(want), "{want}: {err}");
+        };
+        let mut tree = split.clone();
+        tree.sliced = vec![0];
+        reject(tree, &[0], "ket0 or bra0");
+        let mut tree = split.clone();
+        tree.sliced = vec![network.bra_edge(3)];
+        reject(tree, &[0], "ket0 or bra0");
+        let mut tree = split.clone();
+        tree.sliced = vec![e, e];
+        reject(tree, &[0, 0], "ascend");
+        let mut tree = split.clone();
+        tree.sliced = (0..=MAX_SLICED_EDGES as u32)
+            .map(|i| outputs[i as usize])
+            .collect();
+        reject(tree, &[0; MAX_SLICED_EDGES + 1], "more than");
+        let tree = sliced(n, &gates, split.clone(), &[e]);
+        reject(tree.clone(), &[], "do not match");
+        reject(tree.clone(), &[2], "do not match");
+        // The peak was declared with the edge fixed.
+        let mut whole_peak = tree.clone();
+        whole_peak.peak_bytes = split.peak_bytes;
+        if whole_peak.peak_bytes != tree.peak_bytes {
+            reject(whole_peak, &[0], "peak does not match");
+        }
+        // A bond is an edge only of a tree that takes the gate as halves.
+        let whole = greedy_tree(n, &gates);
+        let mut tree = whole.clone();
+        tree.sliced = vec![bonds[0]];
+        reject(tree, &[0], "does not have");
+        let mut tree = whole;
+        tree.sliced = vec![network.wire_edges + gates.len() as u32 + 5];
+        reject(tree, &[0], "does not have");
+    }
+
     #[test]
     fn orchestrator_split_tree_matches_dense() {
         use sha3::{Digest, Sha3_256};
@@ -1446,6 +1695,7 @@ mod tests {
                 right: TensorRef::Bra0(0),
             }],
             peak_bytes: Some(32 + 32 + 16),
+            sliced: Vec::new(),
         };
         assert_close(
             contract_network(1, &[], &one, None).expect("one"),
@@ -1498,7 +1748,7 @@ mod tests {
             scalar: true,
             qubit_count: n,
             original_qubit_count: n,
-            assignments_empty: true,
+            assignments: &[],
             time_split: false,
             mps_site_order: Some(&[0, 1, 2, 3, 4, 5]),
             gates: &gates,
@@ -1953,6 +2203,7 @@ mod tests {
             site_order: Vec::new(),
             nodes,
             peak_bytes: Some(0),
+            sliced: Vec::new(),
         };
         let err = validate(n, &[], &tree, None).unwrap_err();
         assert!(err.to_string().contains("peak exceeds 1 GiB"), "{err}");
@@ -1976,6 +2227,7 @@ mod tests {
             site_order: Vec::new(),
             nodes,
             peak_bytes: Some(0),
+            sliced: Vec::new(),
         };
         let err = validate(n, &[], &tree, None).unwrap_err();
         assert!(err.to_string().contains("exceeds"), "{err}");

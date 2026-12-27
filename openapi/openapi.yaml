@@ -570,7 +570,11 @@ components:
           description: Binary path in the slice tree (`"0"`, `"01"`)
         slice_assignments:
           type: array
-          description: Fixed legs for this slice
+          description: |
+            Fixed legs for this slice. Without a contraction tree, `e_<qubit>`
+            legs of the original register. With a network contraction tree
+            that lists `sliced` edges, one `n_<edge>` value per sliced edge,
+            in that order; only the all-zero slice carries a STARK.
           items:
             $ref: "#/components/schemas/SliceAssignment"
         circuit:

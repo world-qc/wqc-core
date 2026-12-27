@@ -6,8 +6,8 @@ use crate::distribution_proof::{
     distribution_stark_status_born_air_zk_composed, distribution_stark_status_bound,
 };
 use crate::engine::{
-    calculate_complex_result_hash, snap_complex_result, ComplexResult, ContractionWorkspace,
-    SliceAssignment, TensorNetwork,
+    calculate_complex_result_hash, ComplexResult, ContractionWorkspace, SliceAssignment,
+    TensorNetwork,
 };
 use crate::expectation::{
     calculate_expectation_result_hash, compute_expectations, validate_expectation_task,
@@ -394,7 +394,7 @@ fn validate_contraction_tree_task(task: &ComputeTask) -> Result<(), String> {
         scalar: task.output_mode == OutputMode::StatevectorScalar,
         qubit_count: task.qubit_count,
         original_qubit_count: task.original_qubit_count,
-        assignments_empty: task.slice_assignments.is_empty(),
+        assignments: &task.slice_assignments,
         time_split: task.mps_time_split.is_some(),
         mps_site_order: task.mps_site_order.as_deref(),
         gates: &task.circuit,
@@ -459,8 +459,12 @@ fn compute(mut task: ComputeTask) -> Result<ComputeResponse, (StatusCode, String
     }
 
     let logical_spec_hash = committed_measurement_spec_hash(&task.circuit);
-    if task.contraction_tree.is_some() {
+    // Values of a sliced tree's edges, in `sliced` order; empty otherwise.
+    let mut slice_values = Vec::new();
+    if let Some(tree) = task.contraction_tree.as_ref() {
         validate_contraction_tree_task(&task).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        slice_values = crate::tn::tree::slice_values(tree, &task.slice_assignments)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     } else {
         apply_mps_site_order(&mut task).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     }
@@ -488,11 +492,12 @@ fn compute(mut task: ComputeTask) -> Result<ComputeResponse, (StatusCode, String
     let mut proof_scope = String::new();
     let mut overlap_ket_bra: Option<(crate::tn::MpsState, crate::tn::MpsState)> = None;
     let (complex_result, execution_trace) = if let Some(tree) = task.contraction_tree.as_ref() {
-        crate::tn::tree::contract_tree(
+        crate::tn::tree::contract_tree_slice(
             task.qubit_count,
             &task.circuit,
             tree,
             task.mps_site_order.as_deref(),
+            &slice_values,
             workspace.register_mut(),
         )
         .map_err(|e| {
@@ -551,7 +556,11 @@ fn compute(mut task: ComputeTask) -> Result<ComputeResponse, (StatusCode, String
             .contract(&mut workspace)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     };
-    let complex_result = snap_complex_result(complex_result);
+    let complex_result = crate::engine::snap_slice_result(complex_result, slice_values.len());
+    // The sweep proves the whole circuit whatever the slice, so only the slice
+    // whose sliced values are all 0 carries a leaf STARK; the others return
+    // the result alone and no PCS is built from them.
+    let proves = slice_values.iter().all(|&v| v == 0);
     let overlap_segment = if let Some((ket, bra)) = overlap_ket_bra.as_ref() {
         Some(
             crate::tn::mps::build_overlap_segment(ket, bra, &complex_result)
@@ -681,21 +690,37 @@ fn compute(mut task: ComputeTask) -> Result<ComputeResponse, (StatusCode, String
     };
 
     crate::cancel::check().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let prover = StarkProver;
-    let proof = prover
-        .generate_proof(
-            &task.circuit_id,
-            &task.task_id,
-            &task.node_id,
-            &task.slice_id,
-            &output_result_hash,
-            &execution_trace,
-            distribution_segment.as_ref(),
-            trajectory_segment.as_ref(),
-            overlap_segment.as_ref(),
-            &task.security_level,
-        )
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let proof = if proves {
+        StarkProver
+            .generate_proof(
+                &task.circuit_id,
+                &task.task_id,
+                &task.node_id,
+                &task.slice_id,
+                &output_result_hash,
+                &execution_trace,
+                distribution_segment.as_ref(),
+                trajectory_segment.as_ref(),
+                overlap_segment.as_ref(),
+                &task.security_level,
+            )
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+    } else {
+        crate::proof::Proof {
+            public_inputs: crate::proof::PublicInputs {
+                circuit_id: task.circuit_id.clone(),
+                sub_task_id: task.task_id.clone(),
+                node_id: task.node_id.clone(),
+                slice_id: task.slice_id.clone(),
+                output_result_hash: output_result_hash.clone(),
+                measurement_spec_hash: String::new(),
+                security_level: task.security_level.clone(),
+                sv_digest: Vec::new(),
+            },
+            stark_proof_b64: String::new(),
+            sv_state_b64: String::new(),
+        }
+    };
     let prove_wall_ms = prove_start.elapsed().as_millis() as u64;
 
     let trace_rows = (execution_trace.len() / TRACE_WIDTH) as u64;
@@ -887,6 +912,14 @@ pub const MEASURE_EXACT_MARGINAL: &str = "MEASURE_EXACT_MARGINAL";
 /// could differ from this core's and land a vote on another grid point.
 pub const V1_PORTABLE_MATH: &str = "V1_PORTABLE_MATH";
 
+/// Executor capability listed with the gates: a network tree may carry
+/// `sliced` edges, each fixed to its `n_<edge>` slice assignment, and the
+/// slice's amplitude is snapped to the grid of [`crate::engine::slice_grid_scale`].
+/// Only the slice whose values are all 0 carries a leaf STARK. A core without
+/// it drops `sliced` and contracts the whole network, or refuses the
+/// assignments.
+pub const NETWORK_EDGE_SLICE: &str = "NETWORK_EDGE_SLICE";
+
 /// Returns supported gates for orchestrator discovery, then capabilities.
 pub async fn get_supported_gates() -> Json<Vec<String>> {
     Json(supported_gates(
@@ -908,6 +941,7 @@ fn supported_gates(backend: crate::tn::backend::TnBackend) -> Vec<String> {
     if v1_results_portable(backend) {
         gates.push(V1_PORTABLE_MATH.to_string());
     }
+    gates.push(NETWORK_EDGE_SLICE.to_string());
     gates.push(NETWORK_GATE_SPLIT.to_string());
     gates
 }
@@ -1023,6 +1057,120 @@ mod tests {
                 (None, None) => "unknown".to_string(),
             };
             assert_eq!(built, want, "{part} built from {dir}");
+        }
+    }
+
+    /// `⟨00|CNOT(0,1)·H(0)|00⟩` = 1/√2 over a network tree that may slice
+    /// edge 2, the output of H into the CNOT. Slice 0 is the whole amplitude,
+    /// slice 1 is 0.
+    fn sliced_scalar_task(sliced: &[u32], assignments: serde_json::Value) -> ComputeTask {
+        use crate::engine::Gate;
+        let circuit = vec![Gate::H(0), Gate::CNOT(0, 1)];
+        let mut tree: crate::tn::tree::ContractionTree =
+            serde_json::from_value(serde_json::json!({
+                "kind": "network",
+                "nodes": [
+                    {"op": "contract", "left": {"ket0": 0}, "right": {"gate": 0}},
+                    {"op": "contract", "left": {"node": 0}, "right": {"gate": 1}},
+                    {"op": "contract", "left": {"node": 1}, "right": {"ket0": 1}},
+                    {"op": "contract", "left": {"node": 2}, "right": {"bra0": 0}},
+                    {"op": "contract", "left": {"node": 3}, "right": {"bra0": 1}},
+                ],
+                "peak_bytes": 0,
+                "sliced": sliced,
+            }))
+            .expect("tree");
+        // A tree its peak rejects still needs one, so that the slicing is
+        // what the dispatch is refused for.
+        let whole = crate::tn::tree::ContractionTree {
+            sliced: Vec::new(),
+            ..tree.clone()
+        };
+        tree.peak_bytes = crate::tn::network_measured_peak(2, &circuit, &tree)
+            .or_else(|_| crate::tn::network_measured_peak(2, &circuit, &whole))
+            .ok();
+        serde_json::from_value(serde_json::json!({
+            "task_id": "slice-fixture",
+            "circuit_id": "circuit-fixture",
+            "node_id": "node-fixture",
+            "qubit_count": 2,
+            "original_qubit_count": 2,
+            "slice_id": "0",
+            "slice_assignments": assignments,
+            "circuit": circuit,
+            "output_mode": "statevector_scalar",
+            "contraction_tree": tree,
+            "security_level": "low",
+        }))
+        .expect("task")
+    }
+
+    // Only the slice whose values are all 0 proves; each slice is on its own
+    // grid, and the slices sum to the whole amplitude.
+    #[test]
+    fn sliced_tree_proves_only_its_zero_slice() {
+        let whole = compute(sliced_scalar_task(&[], serde_json::json!([]))).expect("whole");
+        assert!(!whole.proof.stark_proof_b64.is_empty());
+        let zero = compute(sliced_scalar_task(
+            &[2],
+            serde_json::json!([{"edge_id": "n_2", "value": 0}]),
+        ))
+        .expect("slice 0");
+        let one = compute(sliced_scalar_task(
+            &[2],
+            serde_json::json!([{"edge_id": "n_2", "value": 1}]),
+        ))
+        .expect("slice 1");
+        assert!(!zero.proof.stark_proof_b64.is_empty());
+        assert!(one.proof.stark_proof_b64.is_empty());
+        assert_eq!(
+            one.proof.public_inputs.output_result_hash,
+            crate::engine::calculate_complex_result_hash(&one.complex_result)
+        );
+        assert_eq!(one.work_report.proof_bytes, 0);
+        let scale = crate::engine::slice_grid_scale(1);
+        assert_eq!(scale, 8e6);
+        let amp = std::f64::consts::FRAC_1_SQRT_2;
+        assert_eq!(zero.complex_result.real, (amp * scale).round() / scale);
+        assert_ne!(zero.complex_result.real, whole.complex_result.real);
+        assert_eq!(one.complex_result.real, 0.0);
+        assert_eq!(whole.complex_result.real, (amp * 1e6).round() / 1e6);
+    }
+
+    #[test]
+    fn sliced_tree_rejects_other_assignments() {
+        for (sliced, assignments, want) in [
+            (vec![2], serde_json::json!([]), "do not match"),
+            (
+                vec![2],
+                serde_json::json!([{"edge_id": "e_2", "value": 0}]),
+                "do not match",
+            ),
+            (
+                vec![2],
+                serde_json::json!([{"edge_id": "n_3", "value": 0}]),
+                "do not match",
+            ),
+            (
+                vec![],
+                serde_json::json!([{"edge_id": "n_2", "value": 0}]),
+                "does not take",
+            ),
+            (
+                vec![0],
+                serde_json::json!([{"edge_id": "n_0", "value": 0}]),
+                "ket0 or bra0",
+            ),
+        ] {
+            let Err((status, reason)) = compute(sliced_scalar_task(&sliced, assignments)) else {
+                panic!("{want}: accepted");
+            };
+            assert_eq!(
+                status,
+                axum::http::StatusCode::BAD_REQUEST,
+                "{want}: {reason}"
+            );
+            assert!(reason.contains(want), "{want}: {reason}");
         }
     }
 
@@ -1377,6 +1525,7 @@ mod tests {
             "SAMPLING_RNG_CHACHA20",
             "MEASURE_EXACT_MARGINAL",
             "V1_PORTABLE_MATH",
+            "NETWORK_EDGE_SLICE",
             "NETWORK_GATE_SPLIT",
         ] {
             let listed = gates.iter().filter(|g| *g == name).count();

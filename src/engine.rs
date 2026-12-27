@@ -31,6 +31,27 @@ pub fn snap_amplitude_component(value: f64) -> f64 {
     (value * 1e6).round() / 1e6
 }
 
+/// The scale of a slice's grid when `sliced` edges are fixed: `1e6 ·
+/// 2^(sliced + 2)`, so the grid is [`AMPLITUDE_GRID`] / 2^(sliced + 2). The
+/// rounding of 2^sliced slices then sums to at most a quarter of the parent
+/// grid's half step. Both factors are exact in f64.
+pub fn slice_grid_scale(sliced: usize) -> f64 {
+    1e6 * (1u64 << (sliced + 2)) as f64
+}
+
+/// Snap both components onto the grid of a slice of a tree with `sliced`
+/// edges (half away from zero); `sliced` 0 is [`snap_complex_result`].
+pub fn snap_slice_result(result: ComplexResult, sliced: usize) -> ComplexResult {
+    if sliced == 0 {
+        return snap_complex_result(result);
+    }
+    let scale = slice_grid_scale(sliced);
+    ComplexResult {
+        real: (result.real * scale).round() / scale,
+        imag: (result.imag * scale).round() / scale,
+    }
+}
+
 /// Snap both components of a published amplitude.
 pub fn snap_complex_result(result: ComplexResult) -> ComplexResult {
     ComplexResult {
