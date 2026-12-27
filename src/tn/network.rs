@@ -1535,10 +1535,17 @@ mod tests {
         (outputs, bonds)
     }
 
+    // Depth 8, and the depth 12 of the checked-in 4×4 trees.
     #[test]
     fn sliced_edges_sum_to_the_whole_amplitude() {
+        for depth in [8, 12] {
+            sliced_edges_sum_at(depth);
+        }
+    }
+
+    fn sliced_edges_sum_at(depth: usize) {
         let n = 16;
-        let gates = grid(4, 8);
+        let gates = grid(4, depth);
         let expected = dense_zero(n, &gates);
         assert!(expected.norm() > 1e-3, "amplitude vanished: {expected}");
         let whole = greedy_tree_of(n, &gates, split_leaves(n, &gates));
@@ -1557,14 +1564,14 @@ mod tests {
             validate(n, &gates, &tree, None).expect("declared peak");
             assert!(
                 tree.peak_bytes <= whole.peak_bytes,
-                "{edges:?}: {:?} over {:?}",
+                "d{depth} {edges:?}: {:?} over {:?}",
                 tree.peak_bytes,
                 whole.peak_bytes
             );
             let got = slice_sum(n, &gates, &tree);
             assert!(
                 (got - expected).norm() < 1e-12,
-                "{edges:?}: {got} vs {expected}"
+                "d{depth} {edges:?}: {got} vs {expected}"
             );
         }
     }
