@@ -41,6 +41,7 @@ pub(crate) fn plan_greedy(qubit_count: usize, gates: &[Gate]) -> Option<Contract
         site_order: Vec::new(),
         nodes: plan.nodes,
         peak_bytes: Some(plan.peak),
+        sliced: Vec::new(),
     })
 }
 

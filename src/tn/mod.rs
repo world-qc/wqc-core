@@ -26,4 +26,6 @@ pub use contract::contract_slice;
 pub use engine_status::{tn_engine_status, vram_budget_bytes_for_sysinfo};
 pub use gates::resolve_bond_dim;
 pub use mps::MpsState;
+#[cfg(test)]
+pub(crate) use network::measured_peak as network_measured_peak;
 pub use network::tn_rates;

@@ -697,6 +697,7 @@ mod tests {
             site_order: Vec::new(),
             nodes,
             peak_bytes: None,
+            sliced: Vec::new(),
         };
         tree.peak_bytes = Some(measured_peak(n, gates, &tree, None).expect("peak"));
         tree
@@ -795,6 +796,7 @@ mod tests {
             site_order: Vec::new(),
             nodes,
             peak_bytes: None,
+            sliced: Vec::new(),
         };
         tree.peak_bytes = Some(measured_peak(n, &gates, &tree, None).expect("peak"));
         // Last join is 3 legs + 1 leg while the 4-leg result is allocated.
@@ -821,6 +823,7 @@ mod tests {
                 right: TensorRef::Gate(1),
             }],
             peak_bytes: Some(0),
+            sliced: Vec::new(),
         };
         let err = contract_exact(1, &gates, &tree, None).unwrap_err();
         assert!(err.to_string().contains("circuit order"));
@@ -838,6 +841,7 @@ mod tests {
                 right: TensorRef::Gate(0),
             }],
             peak_bytes: None,
+            sliced: Vec::new(),
         };
         tree.peak_bytes = Some(measured_peak(3, &gates, &tree, None).expect("peak"));
         let got = contract_exact(3, &gates, &tree, None).expect("exact");
@@ -896,6 +900,7 @@ mod tests {
                 site_order: Vec::new(),
                 nodes: Vec::new(),
                 peak_bytes: Some(0),
+                sliced: Vec::new(),
             },
             None,
         )
@@ -909,6 +914,7 @@ mod tests {
                 site_order: Vec::new(),
                 nodes: Vec::new(),
                 peak_bytes: Some(0),
+                sliced: Vec::new(),
             },
             None,
         )
@@ -937,6 +943,7 @@ mod tests {
             site_order: Vec::new(),
             nodes,
             peak_bytes: None,
+            sliced: Vec::new(),
         }
     }
 
@@ -951,6 +958,7 @@ mod tests {
             site_order: Vec::new(),
             nodes,
             peak_bytes: Some(0),
+            sliced: Vec::new(),
         }
     }
 
