@@ -1576,6 +1576,51 @@ mod tests {
         }
     }
 
+    /// The raw bits of every slice of 4×4 grids at depths 8 and 12, before any
+    /// grid snap, cut at 1 to 3 edges: gate outputs, split-CNOT bonds, or both.
+    fn sliced_platform_digest() -> String {
+        use sha3::{Digest, Sha3_256};
+        let mut h = Sha3_256::new();
+        let n = 16;
+        for depth in [8, 12] {
+            let gates = grid(4, depth);
+            let whole = greedy_tree_of(n, &gates, split_leaves(n, &gates));
+            let (outputs, bonds) = inner_edges(n, &gates);
+            let mid = |v: &[u32], k: usize| -> Vec<u32> {
+                let mut e: Vec<u32> = v[v.len() / 2..].iter().copied().take(k).collect();
+                e.sort_unstable();
+                e
+            };
+            for edges in [mid(&outputs, 1), mid(&bonds, 2), mid(&outputs, 3), {
+                let mut e = vec![mid(&outputs, 2)[1], mid(&bonds, 2)[1]];
+                e.sort_unstable();
+                e
+            }] {
+                let tree = sliced(n, &gates, whole.clone(), &edges);
+                let k = edges.len();
+                for bits in 0..1usize << k {
+                    let values: Vec<u8> = (0..k).map(|i| (bits >> i & 1) as u8).collect();
+                    let c = contract_network_slice(n, &gates, &tree, None, &values).expect("slice");
+                    h.update(c.re.to_bits().to_le_bytes());
+                    h.update(c.im.to_bits().to_le_bytes());
+                }
+            }
+        }
+        h.finalize().iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    #[test]
+    fn sliced_amplitudes_are_the_same_bits_on_every_platform() {
+        assert_eq!(sliced_platform_digest(), SLICED_PLATFORM_DIGEST);
+    }
+
+    /// `sliced_platform_digest` on macOS (aarch64, x86_64), Linux (aarch64,
+    /// x86_64) and Windows (aarch64, x86_64). An update of `libm` or `nalgebra`
+    /// may change these bits: change it only if every platform in
+    /// `platform-digest.yml` and `Build and test` gives the new one.
+    const SLICED_PLATFORM_DIGEST: &str =
+        "9ba7f3fa21c07e71c6dd9533cc12d794ea9c6786b3fc0fef9bda7d7901c083d9";
+
     #[test]
     fn bad_sliced_edges_are_rejected() {
         let n = 16;
