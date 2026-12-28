@@ -1576,8 +1576,8 @@ mod tests {
         }
     }
 
-    /// The raw bits of every slice of 4×4 grids at depths 8 and 12, cut at 1 to
-    /// 3 gate outputs and split-CNOT bonds, before any grid snap.
+    /// The raw bits of every slice of 4×4 grids at depths 8 and 12, before any
+    /// grid snap, cut at 1 to 3 edges: gate outputs, split-CNOT bonds, or both.
     fn sliced_platform_digest() -> String {
         use sha3::{Digest, Sha3_256};
         let mut h = Sha3_256::new();
@@ -1614,8 +1614,10 @@ mod tests {
         assert_eq!(sliced_platform_digest(), SLICED_PLATFORM_DIGEST);
     }
 
-    /// `sliced_platform_digest` on macOS (aarch64); `platform-digest.yml`
-    /// checks the other platforms. Change it as `PLATFORM_DIGEST` is changed.
+    /// `sliced_platform_digest` on macOS (aarch64, x86_64), Linux (aarch64,
+    /// x86_64) and Windows (aarch64, x86_64). An update of `libm` or `nalgebra`
+    /// may change these bits: change it only if every platform in
+    /// `platform-digest.yml` and `Build and test` gives the new one.
     const SLICED_PLATFORM_DIGEST: &str =
         "9ba7f3fa21c07e71c6dd9533cc12d794ea9c6786b3fc0fef9bda7d7901c083d9";
 
