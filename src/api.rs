@@ -100,6 +100,11 @@ pub struct ComputeTask {
     /// segment `index` when cut at `cuts`, from the state the gates before it reach.
     #[serde(default)]
     pub sv_segment: Option<SvSegment>,
+    /// Return the result without a leaf STARK, as a slice other than slice 0 does.
+    /// The orchestrator's spot check sets it: it recomputes the result only, and
+    /// no proof of it is verified or settled. A v2 leaf ignores it.
+    #[serde(default)]
+    pub skip_proof: bool,
 }
 
 /// Where a cut circuit is cut and which segment (the last) a sub-task proves.
@@ -559,8 +564,9 @@ fn compute(mut task: ComputeTask) -> Result<ComputeResponse, (StatusCode, String
     let complex_result = crate::engine::snap_slice_result(complex_result, slice_values.len());
     // The sweep proves the whole circuit whatever the slice, so only the slice
     // whose sliced values are all 0 carries a leaf STARK; the others return
-    // the result alone and no PCS is built from them.
-    let proves = slice_values.iter().all(|&v| v == 0);
+    // the result alone and no PCS is built from them. A spot check asks for
+    // the result alone too.
+    let proves = !task.skip_proof && slice_values.iter().all(|&v| v == 0);
     let overlap_segment = if let Some((ket, bra)) = overlap_ket_bra.as_ref() {
         Some(
             crate::tn::mps::build_overlap_segment(ket, bra, &complex_result)
@@ -1103,6 +1109,24 @@ mod tests {
             "security_level": "low",
         }))
         .expect("task")
+    }
+
+    // A spot check's request returns the same result as the dispatch, with no
+    // leaf STARK; a request without the field proves as before.
+    #[test]
+    fn skip_proof_returns_the_result_alone() {
+        let proved = compute(sliced_scalar_task(&[], serde_json::json!([]))).expect("proved");
+        let mut task = sliced_scalar_task(&[], serde_json::json!([]));
+        task.skip_proof = true;
+        let bare = compute(task).expect("bare");
+        assert!(!proved.proof.stark_proof_b64.is_empty());
+        assert!(bare.proof.stark_proof_b64.is_empty());
+        assert_eq!(bare.work_report.proof_bytes, 0);
+        assert_eq!(bare.complex_result, proved.complex_result);
+        assert_eq!(
+            bare.proof.public_inputs.output_result_hash,
+            proved.proof.public_inputs.output_result_hash
+        );
     }
 
     // Only the slice whose values are all 0 proves; each slice is on its own
