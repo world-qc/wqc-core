@@ -247,7 +247,7 @@ pub struct SystemInfo {
     pub sv_max_qubits: Option<u32>,
 }
 
-fn validate_task(
+pub(crate) fn validate_task(
     task: &ComputeTask,
     measures: &[crate::engine::MeasureParams],
 ) -> Result<(), String> {
@@ -395,7 +395,7 @@ fn committed_measurement_spec_hash(circuit: &[crate::engine::Gate]) -> String {
     crate::distribution_proof::calculate_measurement_spec_hash(&measures)
 }
 
-fn validate_contraction_tree_task(task: &ComputeTask) -> Result<(), String> {
+pub(crate) fn validate_contraction_tree_task(task: &ComputeTask) -> Result<(), String> {
     let Some(tree) = task.contraction_tree.as_ref() else {
         return Ok(());
     };

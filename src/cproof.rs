@@ -49,6 +49,11 @@ pub fn compute(task: ComputeTask, job: &CproofJob) -> Result<ComputeResponse, Fa
             "a contraction proof job is a statevector_scalar network tree only",
         ));
     }
+    // The checks of any /compute task: the proof's network has no leaf for a MEASURE, RESET or IF,
+    // so it must not see one.
+    let measures = crate::mid_circuit::collect_measures(&task.circuit);
+    crate::api::validate_task(&task, &measures).map_err(bad_request)?;
+    crate::api::validate_contraction_tree_task(&task).map_err(bad_request)?;
     let values = crate::tn::tree::slice_values(tree, &task.slice_assignments)
         .map_err(|e| bad_request(e.to_string()))?;
     let circuit = serde_json::to_string(&task.circuit).map_err(|e| bad_request(e.to_string()))?;
@@ -172,7 +177,7 @@ mod tests {
         }
         let tree = serde_json::json!({"kind": "network", "nodes": nodes, "sliced": sliced});
         let circuit = serde_json::to_string(&gates).unwrap();
-        let task = serde_json::from_value(serde_json::json!({
+        let mut task: ComputeTask = serde_json::from_value(serde_json::json!({
             "task_id": "job-1",
             "circuit_id": "circuit-fixture",
             "node_id": "node-fixture",
@@ -186,6 +191,14 @@ mod tests {
             "security_level": "low",
         }))
         .expect("task");
+        // A dispatched tree carries its measured peak, which /compute checks.
+        let peak = crate::tn::network_measured_peak(
+            Q,
+            &task.circuit,
+            task.contraction_tree.as_ref().unwrap(),
+        )
+        .expect("peak");
+        task.contraction_tree.as_mut().unwrap().peak_bytes = Some(peak);
         (task, circuit)
     }
 
@@ -248,5 +261,27 @@ mod tests {
         let (mut t, _) = task(&[], serde_json::json!([]));
         t.output_mode = OutputMode::SampleCounts;
         assert_eq!(compute(t, &job).unwrap_err().0, StatusCode::BAD_REQUEST);
+    }
+
+    /// A job goes through the checks of any `/compute` task first: a MEASURE, which has no leaf
+    /// in the proof's network, is refused in `statevector_scalar` as it is for the quorum.
+    #[test]
+    fn a_job_refuses_what_compute_refuses() {
+        let job = CproofJob {
+            task_id: "parent-1".into(),
+            m: 10,
+            j_first: 0,
+            j_count: 1,
+        };
+        let (mut t, _) = task(&[], serde_json::json!([]));
+        t.circuit.push(
+            serde_json::from_value(
+                serde_json::json!({"type": "MEASURE", "params": {"qubit": 0, "cbit": 0}}),
+            )
+            .unwrap(),
+        );
+        let (status, msg) = compute(t, &job).unwrap_err();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(msg.contains("MEASURE"), "{msg}");
     }
 }
