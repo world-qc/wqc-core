@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: WQC Core Compute HTTP API
-  version: 0.3.1
+  version: 0.4.0
   description: |
     Internal HTTP JSON API of the `wqc-core` prover process. This file is the
     source of truth for request and response shapes.
@@ -671,6 +671,16 @@ components:
             index:
               type: integer
               minimum: 0
+        skip_proof:
+          type: boolean
+          default: false
+          description: |
+            Return the result without a leaf STARK, as a sliced tree's slices
+            other than slice 0 do: `proof.stark_proof_b64` is empty,
+            `public_inputs.output_result_hash` still binds the result, and
+            `work_report.proof_bytes` is 0. The orchestrator sets it on its
+            spot-check request, which only recomputes the result. Ignored with
+            `sv_leaf_rows`.
 
     SampleResult:
       type: object
