@@ -105,6 +105,10 @@ pub struct ComputeTask {
     /// no proof of it is verified or settled. A v2 leaf ignores it.
     #[serde(default)]
     pub skip_proof: bool,
+    /// Prove this slice's exact contraction modulo some primes instead of contracting it
+    /// (wqc-docs `spec/zk-STARK.md` §6.8): `contraction_tree` is the proof tree.
+    #[serde(default)]
+    pub cproof: Option<crate::cproof::CproofJob>,
 }
 
 /// Where a cut circuit is cut and which segment (the last) a sub-task proves.
@@ -452,6 +456,9 @@ fn compute(mut task: ComputeTask) -> Result<ComputeResponse, (StatusCode, String
         task.original_qubit_count,
     );
 
+    if let Some(job) = task.cproof.clone() {
+        return crate::cproof::compute(task, &job);
+    }
     if let Some(rows) = task.sv_leaf_rows.filter(|&r| r > 0) {
         return crate::sv_leaf::compute(task, rows);
     }
@@ -926,6 +933,11 @@ pub const V1_PORTABLE_MATH: &str = "V1_PORTABLE_MATH";
 /// assignments.
 pub const NETWORK_EDGE_SLICE: &str = "NETWORK_EDGE_SLICE";
 
+/// Executor capability listed with the gates: a dispatch with `cproof` proves its slice's
+/// exact contraction modulo the job's primes (wqc-docs `spec/zk-STARK.md` §6.8, Appendix
+/// B.8). A core without it ignores the field and contracts the slice instead.
+pub const CONTRACTION_PROOF: &str = "CONTRACTION_PROOF";
+
 /// Returns supported gates for orchestrator discovery, then capabilities.
 pub async fn get_supported_gates() -> Json<Vec<String>> {
     Json(supported_gates(
@@ -947,6 +959,7 @@ fn supported_gates(backend: crate::tn::backend::TnBackend) -> Vec<String> {
     if v1_results_portable(backend) {
         gates.push(V1_PORTABLE_MATH.to_string());
     }
+    gates.push(CONTRACTION_PROOF.to_string());
     gates.push(NETWORK_EDGE_SLICE.to_string());
     gates.push(NETWORK_GATE_SPLIT.to_string());
     gates
@@ -1549,6 +1562,7 @@ mod tests {
             "SAMPLING_RNG_CHACHA20",
             "MEASURE_EXACT_MARGINAL",
             "V1_PORTABLE_MATH",
+            "CONTRACTION_PROOF",
             "NETWORK_EDGE_SLICE",
             "NETWORK_GATE_SPLIT",
         ] {

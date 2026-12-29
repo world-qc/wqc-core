@@ -24,6 +24,8 @@ libm = "0.2"
 wqc-stark-engine = { git = "https://github.com/world-qc/wqc-stark-engine.git", branch = "main", package = "wqc-stark-core", features = ["plonky3-stark"] }
 # v2 (sv-stark) leaves: the prover the orchestrator's FFI verifier is built from.
 wqc-sv-stark = { git = "https://github.com/world-qc/wqc-stark-engine.git", branch = "main" }
+# Contraction proof jobs (zk-STARK.md §6.8): the prover the orchestrator's FFI verifier checks.
+wqc-cproof = { git = "https://github.com/world-qc/wqc-stark-engine.git", branch = "main" }
 # wqc-sv-stark's field version, to read its Goldilocks statement as integers.
 p3-field-sv = { package = "p3-field", version = "=0.9.0-rc.2" }
 p3-field = "0.6.1"
@@ -60,6 +62,7 @@ webgpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 [patch."https://github.com/world-qc/wqc-stark-engine.git"]
 wqc-stark-core = { path = "../wqc-stark-engine/wqc-stark-core" }
 wqc-sv-stark = { path = "../wqc-stark-engine/wqc-sv-stark" }
+wqc-cproof = { path = "../wqc-stark-engine/wqc-cproof" }
 
 [profile.release]
 opt-level = 3

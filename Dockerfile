@@ -5,6 +5,7 @@
 #     wqc-core/          ← this Dockerfile
 #     wqc-stark-engine/wqc-stark-core/
 #     wqc-stark-engine/wqc-sv-stark/
+#     wqc-stark-engine/wqc-cproof/
 #
 # From the parent directory:
 #   docker build --platform linux/amd64 -f wqc-core/Dockerfile \
@@ -14,7 +15,7 @@
 # cross-compiles to amd64. Full linux/amd64 under QEMU SIGSEGVs in collect2/cc
 # (same pattern as wqc-composer / wqc-p2p-proxy).
 #
-# Uses Cargo.toml [patch] → ../wqc-stark-engine/wqc-stark-core and wqc-sv-stark (no git fetch
+# Uses Cargo.toml [patch] → ../wqc-stark-engine/wqc-stark-core, wqc-sv-stark and wqc-cproof (no git fetch
 # of the engine; Plonky3-recursion still comes from git).
 
 FROM --platform=$BUILDPLATFORM rust:1.95-slim-bookworm AS builder
@@ -33,11 +34,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       fi) \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
-# /build/wqc-core + /build/wqc-stark-engine/{wqc-stark-core,wqc-sv-stark} (patch paths)
+# /build/wqc-core + /build/wqc-stark-engine/{wqc-stark-core,wqc-sv-stark,wqc-cproof} (patch paths)
 WORKDIR /build/wqc-core
 
 COPY wqc-stark-engine/wqc-stark-core /build/wqc-stark-engine/wqc-stark-core
 COPY wqc-stark-engine/wqc-sv-stark /build/wqc-stark-engine/wqc-sv-stark
+COPY wqc-stark-engine/wqc-cproof /build/wqc-stark-engine/wqc-cproof
 
 COPY wqc-core/Cargo.toml wqc-core/Cargo.lock* ./
 RUN mkdir src && echo "fn main() {}" > src/main.rs
@@ -61,6 +63,7 @@ COPY wqc-core/build.rs ./
 COPY wqc-core/src ./src
 COPY wqc-stark-engine/wqc-stark-core /build/wqc-stark-engine/wqc-stark-core
 COPY wqc-stark-engine/wqc-sv-stark /build/wqc-stark-engine/wqc-sv-stark
+COPY wqc-stark-engine/wqc-cproof /build/wqc-stark-engine/wqc-cproof
 
 # The commits /sysinfo reports as core_build (build.rs): the context has no
 # .git, so the builder passes them (world-qc-docker push-ar.sh). Declared

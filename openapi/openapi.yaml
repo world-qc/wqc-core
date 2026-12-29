@@ -257,7 +257,9 @@ paths:
         `SAMPLING_RNG_CHACHA20` (shots, mid-circuit outcomes, RESET and noise
         are drawn from the ChaCha20 generator of zk-STARK.md §7.1),
         `MEASURE_EXACT_MARGINAL` (a mid-circuit MEASURE draws from the
-        marginal of the state reached, not of its 1e-4 grid) and
+        marginal of the state reached, not of its 1e-4 grid),
+        `CONTRACTION_PROOF` (a dispatch with `cproof` proves its slice's
+        exact contraction, zk-STARK.md §6.8) and
         `NETWORK_GATE_SPLIT` (network trees may take a CNOT or CZ as halves),
         always last.
         `wqc-node` maps this list to its `supported_features` bitmask at
@@ -681,6 +683,33 @@ components:
             `work_report.proof_bytes` is 0. The orchestrator sets it on its
             spot-check request, which only recomputes the result. Ignored with
             `sv_leaf_rows`.
+        cproof:
+          type: object
+          nullable: true
+          required: [task_id, m, j_first, j_count]
+          description: |
+            Prove the slice's exact contraction modulo primes `j_first` to
+            `j_first + j_count - 1` of `m` instead of contracting it
+            (zk-STARK.md §6.8). `contraction_tree` is the proof tree, a
+            network tree, and the task is `statevector_scalar` with no time
+            split or v2 leaf. `proof.stark_proof_b64` carries the job in the
+            layout of zk-STARK.md Appendix B.8, `complex_result` is zero and
+            `work_report.proof_bytes` is the job's length. A chain that would
+            not fit the core's memory budget answers 507.
+          properties:
+            task_id:
+              type: string
+              description: The parent task's ID, bound with `task_id` (the sub-task's).
+            m:
+              type: integer
+              minimum: 1
+              maximum: 65535
+            j_first:
+              type: integer
+              minimum: 0
+            j_count:
+              type: integer
+              minimum: 1
 
     SampleResult:
       type: object
