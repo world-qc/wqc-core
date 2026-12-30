@@ -3555,8 +3555,22 @@ dependencies = [
  "tokio",
  "tower 0.4.13",
  "wgpu",
+ "wqc-cproof",
  "wqc-stark-core",
  "wqc-sv-stark",
+]
+
+[[package]]
+name = "wqc-cproof"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "libm",
+ "matrixmultiply",
+ "num-bigint 0.4.6",
+ "num-traits",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

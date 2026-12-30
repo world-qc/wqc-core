@@ -21,6 +21,7 @@ use tower::Service;
 mod api;
 mod basis;
 mod cancel;
+mod cproof;
 mod distribution_proof;
 mod engine;
 mod expectation;
